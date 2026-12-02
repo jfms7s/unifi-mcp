@@ -17,7 +17,7 @@
   "description": "MCP server for a UniFi network: diagnosis, metrics, threat summary, posture audit, guarded changes",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "bin": {
     "unifi-mcp": "dist/index.js"
@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
-    "@types/node": "^20.19.43",
+    "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.5",
     "msw": "^2.15.0",
