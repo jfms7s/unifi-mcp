@@ -46,7 +46,7 @@ export function testClient(overrides: Partial<UnifiMcpConfig> = {}) {
 /** Starts one msw server for the file's tests and returns it. */
 export function useServer() {
   const server = setupServer();
-  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
   return server;
