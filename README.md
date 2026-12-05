@@ -197,3 +197,20 @@ npm run build
 ```
 
 Tests mock all HTTP with msw; no console is needed. `npm run smoke` calls every read tool once against a live console (set the variables above first) and prints each tool's name, OK or ERR and the size of its output, never the output. It is never run in CI.
+
+## Mutation testing
+
+[StrykerJS](https://stryker-mutator.io/) with the Vitest runner checks that the tests fail when the code changes. The config is `stryker.config.mjs`.
+
+```bash
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp npm run test:mutation
+```
+
+- **Scope:** the core modules: `src/config.ts`, `src/http/`, `src/mcp/auth.ts`, and in `src/unifi/` the write guard (`guard.ts`, `endpoint-guard.ts`, `policy-scope.ts`), `posture.ts`, `firewall-view.ts`, `write-tools/common.ts` and `write-tools/firewall-common.ts`. All of `src/` (7,381 mutants) runs well past the 45-minute local budget, even with static mutants ignored (6,079 of 6,968 done after 35 minutes), so tool wiring, the API wrappers, the zod schemas and the server/transport glue are left out. The list is in `stryker.config.mjs` and repeated in the workflow's `paths:` and diff step; change all three together.
+- **Baseline:** 75.5% on 2026-12-05 (2,707 mutants: 1,989 killed, 0 timed out, 500 survived, 145 not covered; 65 static mutants ignored and 8 runtime errors excluded; about 16 minutes locally with concurrency 2).
+- **Static mutants** (module-level values) are skipped with `ignoreStatic: true`: each one reruns the whole suite.
+- **Threshold:** `thresholds.break` is 70 (baseline floor minus 5): the run fails below it. Raise it as the score improves; don't lower it to get a red run through.
+- **Report:** `reports/mutation/index.html` (and `mutation.json`). Runs are incremental: `reports/mutation/stryker-incremental.json` lets the next local run retest only what changed. Delete it for a clean run.
+- **CI:** `.github/workflows/mutation.yml` runs the full scope every Monday at 02:17 UTC (and on demand with `gh workflow run mutation.yml`) and uploads the `mutation-report` artifact. On pull requests it mutates only the changed files in scope and only reports; it never blocks a merge.
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, disable it on the line above with a reason, for example `// Stryker disable next-line EqualityOperator: the list is never empty here`. Don't disable a mutant just because no test catches it; add the test.

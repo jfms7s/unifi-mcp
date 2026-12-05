@@ -5,3 +5,5 @@ dist/
 .worktrees/
 coverage/
 .quality/
+.stryker-tmp/
+reports/mutation/
