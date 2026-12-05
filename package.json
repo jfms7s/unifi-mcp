@@ -11,7 +11,8 @@
     "prepublishOnly": "npm run build",
     "format": "prettier --write src test scripts",
     "format:check": "prettier --check src test scripts",
-    "test:coverage": "vitest run --coverage.enabled --coverage.provider=v8 --coverage.reporter=lcovonly --coverage.reporter=text-summary --coverage.include=src/**"
+    "test:coverage": "vitest run --coverage.enabled --coverage.provider=v8 --coverage.reporter=lcovonly --coverage.reporter=text-summary --coverage.include=src/**",
+    "test:mutation": "stryker run"
   },
   "license": "MIT",
   "description": "MCP server for a UniFi network: diagnosis, metrics, threat summary, posture audit, guarded changes",
@@ -29,6 +30,8 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "^5.1.2",

@@ -5,3 +5,5 @@ docs
 .git
 *.log
 .env
+.stryker-tmp
+reports/mutation
