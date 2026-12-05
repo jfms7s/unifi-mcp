@@ -74,7 +74,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          files=$(git diff --name-only --relative --diff-filter=AM "origin/$BASE_REF...HEAD" -- \
+          files=$(git diff --name-only --relative --diff-filter=AMR "origin/$BASE_REF...HEAD" -- \
             src/config.ts ':(glob)src/http/**/*.ts' src/mcp/auth.ts \
             src/unifi/guard.ts src/unifi/endpoint-guard.ts src/unifi/policy-scope.ts \
             src/unifi/posture.ts src/unifi/firewall-view.ts \
