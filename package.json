@@ -33,7 +33,7 @@
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/express": "^5.0.6",
-    "@types/node": "^24.19.4",
+    "@types/node": "^25.9.12",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
     "msw": "^3.0.8",
