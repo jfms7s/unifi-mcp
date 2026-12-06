@@ -6,6 +6,7 @@ import {
   clientRow,
   loadClients,
   officialClientsNote,
+  skippedCountsNote,
   type ClientRecord,
 } from './clients.js';
 import { limitInput, parseTime, siteInput } from './inputs.js';
@@ -91,14 +92,15 @@ export function createReadTools(deps: ReadDeps): ToolDefinition[] {
   const now = deps.now ?? Date.now;
 
   /**
-   * Connected clients by type from the official list; if it fails with a
-   * UniFi error, from stat/sta (wired or wireless), with the same note the
-   * client tools give. Any other error (a bug) is thrown.
+   * Connected clients by type from the official list, with a note when some
+   * of its records couldn't be read; if it fails with a UniFi error, from
+   * stat/sta (wired or wireless), with the same note the client tools give.
+   * Any other error (a bug) is thrown.
    */
   type ClientCounts = { total: number; wired: number; wireless: number; other: number };
   const clientCounts = (site: Site): Promise<{ counts: ClientCounts; note?: string }> =>
     official.listClients(site.id).then(
-      (clients) => {
+      ({ records: clients, skipped }) => {
         const count = (type: string) => clients.filter((c) => c.type === type).length;
         const [wired, wireless] = [count('WIRED'), count('WIRELESS')];
         return {
@@ -108,6 +110,7 @@ export function createReadTools(deps: ReadDeps): ToolDefinition[] {
             wireless,
             other: clients.length - wired - wireless,
           },
+          ...(skipped.length > 0 ? { note: skippedCountsNote(skipped.length) } : {}),
         };
       },
       async (error: unknown) => {
@@ -125,7 +128,7 @@ export function createReadTools(deps: ReadDeps): ToolDefinition[] {
     defineTool({
       name: 'unifi_overview',
       description:
-        'The "is anything wrong?" entry point: console model and Network version, health per subsystem (WAN, LAN, WLAN, VPN), devices online/offline/upgradable, client counts (from stat/sta with clientsNote when the official client list fails), and how many HIGH or VERY_HIGH events the last 24 hours logged.',
+        'The "is anything wrong?" entry point: console model and Network version, health per subsystem (WAN, LAN, WLAN, VPN), devices online/offline/upgradable, client counts (from stat/sta with clientsNote when the official client list fails; clientsNote also says when some official records could not be read), and how many HIGH or VERY_HIGH events the last 24 hours logged.',
       inputSchema: { site: siteInput },
       annotations: READ,
       handler: async ({ site: wanted }) => {

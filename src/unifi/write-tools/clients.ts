@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../../mcp/types.js';
-import { clientRow, loadClients, type ClientRecord } from '../clients.js';
+import {
+  clientRow,
+  loadClients,
+  type ClientRecord,
+  type OfficialClientsStatus,
+} from '../clients.js';
 import { guarded, type Target } from '../guard.js';
 import { confirmInput, siteInput } from '../inputs.js';
 import type { CmdBody, KnownClient } from '../legacy.js';
@@ -27,7 +32,7 @@ const asKnown = (c: ClientRecord): KnownClient => ({
 });
 
 type Resolved =
-  | { site: Site; record: ClientRecord; records: ClientRecord[]; officialNote?: string }
+  | { site: Site; record: ClientRecord; records: ClientRecord[]; official: OfficialClientsStatus }
   | { candidates: ReturnType<typeof ambiguous> };
 
 async function resolveClient(
@@ -36,13 +41,13 @@ async function resolveClient(
   query: string,
 ): Promise<Resolved> {
   const site = await deps.sites.resolve(wanted);
-  const { records, note } = await loadClients(deps, site);
+  const { records, official } = await loadClients(deps, site);
   const match = findClient(records, query, { exactOnly: true });
   if ('none' in match) throw new Error(`No client matches "${query}"`);
   if ('ambiguous' in match) {
     return { candidates: ambiguous(query, match.ambiguous, clientRow, match.partial) };
   }
-  return { site, record: match.found, records, officialNote: note };
+  return { site, record: match.found, records, official };
 }
 
 /**
@@ -60,14 +65,14 @@ async function change(
     /** Unguarded changes (giving access back) pass false. */
     guard: boolean;
     run: (site: Site, c: ClientRecord) => Promise<object>;
-    /** `officialNote` is set when the official client list failed (see loadClients). */
-    check?: (c: ClientRecord, officialNote: string | undefined) => void;
+    /** How the official client list went (see loadClients). */
+    check?: (c: ClientRecord, official: OfficialClientsStatus) => void;
   },
 ): Promise<unknown> {
   const r = await resolveClient(deps, args.site, args.client);
   if ('candidates' in r) return r.candidates;
-  const { site, record, records, officialNote } = r;
-  opts.check?.(record, officialNote);
+  const { site, record, records, official } = r;
+  opts.check?.(record, official);
   const target: Target | undefined = opts.guard
     ? { kind: 'client', ipOrMac: record.mac }
     : undefined;
@@ -101,21 +106,31 @@ function stamgr(deps: WriteDeps, cmd: CmdBody['cmd'], changed: string) {
 
 /**
  * Guest actions go by the official id, which only clients the official API
- * lists have; when that list failed, the refusal says so instead of guessing.
+ * lists have. The refusal says why there is none instead of guessing: the
+ * list failed, the client's record was there but unreadable, or the client
+ * isn't listed (offline), and then whether unreadable records without a MAC
+ * could have been it.
  */
-function needsOfficial(c: ClientRecord, officialNote?: string): string {
-  if (c.officialId === undefined) {
+function needsOfficial(c: ClientRecord, official?: OfficialClientsStatus): string {
+  if (c.officialId !== undefined) return c.officialId;
+  const name = displayName(c);
+  if (official?.failed !== undefined)
+    throw new Error(`${name} has no official id: ${official.failed}`);
+  if (c.officialUnreadable) {
     throw new Error(
-      officialNote === undefined
-        ? `${displayName(c)} isn't known to the official API; it may be offline`
-        : `${displayName(c)} has no official id: ${officialNote}`,
+      `${name} has no official id: the official API listed it, but its record lacks fields unifi-mcp reads; guest actions on it are unavailable until unifi-mcp can read that record`,
     );
   }
-  return c.officialId;
+  const n = official?.skippedWithoutMac ?? 0;
+  throw new Error(
+    n === 0
+      ? `${name} isn't known to the official API; it may be offline`
+      : `${name} isn't known to the official API; it may be offline, or be one of ${n} official client record${n === 1 ? '' : 's'} with no MAC that unifi-mcp couldn't read`,
+  );
 }
 
-function mustBeGuest(c: ClientRecord, officialNote?: string): void {
-  needsOfficial(c, officialNote);
+function mustBeGuest(c: ClientRecord, official: OfficialClientsStatus): void {
+  needsOfficial(c, official);
   if (c.access !== undefined && c.access !== 'GUEST') {
     throw new Error(
       `${displayName(c)} is not a guest client (access ${c.access}); only guests can be authorized`,

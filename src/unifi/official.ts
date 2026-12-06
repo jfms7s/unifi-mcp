@@ -80,10 +80,23 @@ export interface PolicyOrder {
   afterSystemDefined: string[];
 }
 
+/** A record the schema rejected: only the id and MAC, when they are strings. */
+export interface SkippedRecord {
+  id?: string;
+  macAddress?: string;
+}
+
+/** The records that parsed, and what is known of the ones that didn't. */
+export interface TolerantList<T> {
+  records: T[];
+  skipped: SkippedRecord[];
+}
+
 export interface OfficialApi {
   listDevices(siteId: string): Promise<OfficialDevice[]>;
   deviceStats(siteId: string, deviceId: string): Promise<DeviceStats>;
-  listClients(siteId: string): Promise<OfficialClient[]>;
+  /** Records the schema rejects are skipped, not fatal; see `skipped`. */
+  listClients(siteId: string): Promise<TolerantList<OfficialClient>>;
   listNetworks(siteId: string): Promise<OfficialNetwork[]>;
   listWifi(siteId: string): Promise<WifiBroadcast[]>;
   listWans(siteId: string): Promise<Wan[]>;
@@ -181,6 +194,27 @@ export type ClientActionBody =
 
 const PAGE_SIZE = 200;
 
+/** How many skipped ids the stderr line names before it stops. */
+const LOGGED_IDS = 10;
+
+function skippedRecord(raw: unknown): SkippedRecord {
+  if (typeof raw !== 'object' || raw === null) return {};
+  const { id, macAddress } = raw as Record<string, unknown>;
+  return {
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof macAddress === 'string' ? { macAddress } : {}),
+  };
+}
+
+/** One stderr line: the count and the ids, never any other record content. */
+function skippedLog(path: string, noun: string, kept: number, skipped: SkippedRecord[]): string {
+  const ids = skipped.flatMap((r) => (r.id === undefined ? [] : [r.id]));
+  const named = ids.slice(0, LOGGED_IDS).join(', ');
+  const more = ids.length > LOGGED_IDS ? `, and ${ids.length - LOGGED_IDS} more` : '';
+  const which = ids.length === 0 ? '' : ` (ids: ${named}${more})`;
+  return `unifi-mcp: GET ${path} skipped ${skipped.length} of ${kept + skipped.length} ${noun} records that lack fields unifi-mcp reads${which}`;
+}
+
 export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
   function changed(path: string, detail: string): UnifiApiError {
     return new UnifiApiError({ kind: 'endpoint-changed', method: 'GET', path, detail });
@@ -212,28 +246,33 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
 
   /**
    * Like `list`, but each record is checked on its own: one the schema rejects
-   * is skipped instead of failing the whole list. A page without the paging
-   * envelope, or a non-empty page none of whose records parse, is still
-   * endpoint-changed.
+   * is skipped instead of failing the whole list, and its id and MAC are kept
+   * when they are strings. A page without the paging envelope, or a non-empty
+   * list (all pages) none of whose records parse, is still endpoint-changed.
+   * Skipped records are logged to stderr once per call, by id only.
    */
   async function listSkippingBad<T extends z.ZodType>(
     path: string,
     item: T,
-  ): Promise<z.infer<T>[]> {
-    const all: z.infer<T>[] = [];
+    noun: string,
+  ): Promise<TolerantList<z.infer<T>>> {
+    const records: z.infer<T>[] = [];
+    const skipped: SkippedRecord[] = [];
     let offset = 0;
     for (;;) {
       const page = await get(path, officialPageEnvelope, { offset, limit: PAGE_SIZE });
-      const good = page.data.flatMap((raw) => {
+      for (const raw of page.data) {
         const parsed = item.safeParse(raw);
-        return parsed.success ? [parsed.data as z.infer<T>] : [];
-      });
-      if (page.data.length > 0 && good.length === 0)
-        throw changed(path, 'no record has the fields unifi-mcp reads');
-      all.push(...good);
+        if (parsed.success) records.push(parsed.data as z.infer<T>);
+        else skipped.push(skippedRecord(raw));
+      }
       offset += page.data.length;
-      if (page.data.length === 0 || offset >= page.totalCount) return all;
+      if (page.data.length === 0 || offset >= page.totalCount) break;
     }
+    if (records.length === 0 && skipped.length > 0)
+      throw changed(path, 'no record has the fields unifi-mcp reads');
+    if (skipped.length > 0) console.error(skippedLog(path, noun, records.length, skipped));
+    return { records, skipped };
   }
 
   const site = (siteId: string, rest: string) => `/v1/sites/${encodeURIComponent(siteId)}${rest}`;
@@ -282,7 +321,7 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     listDevices: (s) => list(site(s, '/devices'), officialDeviceSchema),
     deviceStats: (s, d) =>
       get(site(s, `/devices/${encodeURIComponent(d)}/statistics/latest`), deviceStatsSchema),
-    listClients: (s) => listSkippingBad(site(s, '/clients'), officialClientSchema),
+    listClients: (s) => listSkippingBad(site(s, '/clients'), officialClientSchema, 'client'),
     listNetworks: (s) => list(site(s, '/networks'), officialNetworkSchema),
     listWifi: (s) => list(site(s, '/wifi/broadcasts'), wifiBroadcastSchema),
     listWans: (s) => list(site(s, '/wans'), wanSchema),
