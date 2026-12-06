@@ -270,13 +270,106 @@ describe('official paging', () => {
   });
 });
 
-describe('official shape changes', () => {
-  it('a client list missing a used field is an endpoint change naming the path', async () => {
-    const page = structuredClone(liveFixture('official-clients')) as Page;
+describe('official client list records the console can send', () => {
+  const live = () => structuredClone(liveFixture('official-clients')) as Page;
+  const serve = (page: Page) =>
+    server.use(http.get(`${S}/clients`, () => HttpResponse.json(page as never)));
+  const withRows = (rows: Record<string, unknown>[]): Page => {
+    const page = live();
+    page.data.push(...rows);
+    return { ...page, totalCount: page.data.length, count: page.data.length } as Page;
+  };
+
+  /*
+   * The live page plus the record shapes the Network API's client overview
+   * allows besides a named, connected WIRED/WIRELESS client: an unnamed
+   * device (no `name`, or `name: null`), a client with no lease yet
+   * (`ipAddress: null`), and VPN/TELEPORT clients, which carry no
+   * `macAddress` or `uplinkDeviceId`.
+   */
+  const realShaped = () =>
+    withRows([
+      {
+        type: 'WIRELESS',
+        id: '0b0f6c3e-1a7b-3f55-9d0e-0000000000a1',
+        connectedAt: '2026-11-13T08:00:00Z',
+        ipAddress: '192.168.11.200',
+        macAddress: '02:00:00:00:00:f1',
+        uplinkDeviceId: 'e33e2aae-6aed-34d1-91ee-782990063b83',
+        access: { type: 'DEFAULT' },
+      },
+      {
+        type: 'WIRELESS',
+        id: '0b0f6c3e-1a7b-3f55-9d0e-0000000000a2',
+        name: null,
+        connectedAt: '2026-11-13T08:00:00Z',
+        ipAddress: null,
+        macAddress: '02:00:00:00:00:f2',
+        uplinkDeviceId: null,
+        access: { type: 'DEFAULT' },
+      },
+      {
+        type: 'VPN',
+        id: '0b0f6c3e-1a7b-3f55-9d0e-0000000000a3',
+        name: 'vpn-client',
+        connectedAt: '2026-11-13T08:00:00Z',
+        ipAddress: '192.168.2.2',
+        access: { type: 'DEFAULT' },
+      },
+      {
+        type: 'TELEPORT',
+        id: '0b0f6c3e-1a7b-3f55-9d0e-0000000000a4',
+        name: 'teleport-client',
+        connectedAt: null,
+        access: null,
+      },
+    ]);
+
+  it('a real-shaped page with unnamed, lease-less, VPN and Teleport clients parses whole', async () => {
+    const page = realShaped();
+    serve(page);
+    const clients = await official().listClients(SITE_ID);
+    expect(clients.map((c) => c.id)).toEqual(page.data.map((c) => c.id));
+  });
+
+  it('one malformed record is skipped and the others are returned', async () => {
+    const page = live();
     delete page.data[0]!.type;
+    page.data[1]!.id = 42;
+    serve(page);
+    const clients = await official().listClients(SITE_ID);
+    expect(clients.map((c) => c.id)).toEqual(page.data.slice(2).map((c) => c.id));
+  });
+
+  it('paging still counts skipped records, so it stops at totalCount', async () => {
+    const page = live();
+    delete page.data[0]!.id;
+    let calls = 0;
+    server.use(
+      http.get(`${S}/clients`, () => {
+        calls++;
+        return HttpResponse.json(page as never);
+      }),
+    );
+    expect(await official().listClients(SITE_ID)).toHaveLength(page.data.length - 1);
+    expect(calls).toBe(1);
+  });
+});
+
+describe('official shape changes', () => {
+  it('a client page where no record has the used fields is an endpoint change naming the path', async () => {
+    const page = structuredClone(liveFixture('official-clients')) as Page;
+    for (const row of page.data) delete row.type;
     server.use(http.get(`${S}/clients`, () => HttpResponse.json(page as never)));
     const error = await failure(official().listClients(SITE_ID));
     expect(error.kind).toBe('endpoint-changed');
     expect(error.message).toContain(`/v1/sites/${SITE_ID}/clients`);
+  });
+
+  it('a client page without the paging envelope is an endpoint change', async () => {
+    const page = structuredClone(liveFixture('official-clients')) as Record<string, unknown>;
+    delete page.totalCount;
+    server.use(http.get(`${S}/clients`, () => HttpResponse.json(page as never)));
+    expect((await failure(official().listClients(SITE_ID))).kind).toBe('endpoint-changed');
   });
 });

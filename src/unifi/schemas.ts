@@ -311,6 +311,9 @@ export function officialPage<T extends z.ZodType>(item: T) {
   });
 }
 
+/** A page whose records are checked one by one, for lists that skip a bad record. */
+export const officialPageEnvelope = officialPage(z.unknown());
+
 export const siteSchema = z.object({
   id: z.string(),
   internalReference: z.string(),
@@ -342,15 +345,22 @@ export const deviceStatsSchema = z.object({
 });
 export type DeviceStats = z.infer<typeof deviceStatsSchema>;
 
+/*
+ * The Network API's client overview: WIRED, WIRELESS, VPN and TELEPORT records.
+ * Only `id` and `type` are required: an unnamed device may have no `name` (or a
+ * null one), VPN and Teleport clients no MAC or uplink, a client without a
+ * lease no IP. The list skips a record that fails even this (see
+ * `listSkippingBad`).
+ */
 export const officialClientSchema = z.object({
   id: z.string(),
   type: z.string(),
-  name: z.string(),
-  ipAddress: z.string().optional(),
-  macAddress: z.string().optional(),
-  connectedAt: z.string().optional(),
-  uplinkDeviceId: z.string().optional(),
-  access: z.object({ type: z.string() }).optional(),
+  name: z.string().nullish(),
+  ipAddress: z.string().nullish(),
+  macAddress: z.string().nullish(),
+  connectedAt: z.string().nullish(),
+  uplinkDeviceId: z.string().nullish(),
+  access: z.object({ type: z.string() }).nullish(),
 });
 export type OfficialClient = z.infer<typeof officialClientSchema>;
 

@@ -16,6 +16,7 @@ import {
   officialDeviceSchema,
   officialNetworkSchema,
   officialPage,
+  officialPageEnvelope,
   policyOrderingSchema,
   trafficListSchema,
   wanSchema,
@@ -209,6 +210,32 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     }
   }
 
+  /**
+   * Like `list`, but each record is checked on its own: one the schema rejects
+   * is skipped instead of failing the whole list. A page without the paging
+   * envelope, or a non-empty page none of whose records parse, is still
+   * endpoint-changed.
+   */
+  async function listSkippingBad<T extends z.ZodType>(
+    path: string,
+    item: T,
+  ): Promise<z.infer<T>[]> {
+    const all: z.infer<T>[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await get(path, officialPageEnvelope, { offset, limit: PAGE_SIZE });
+      const good = page.data.flatMap((raw) => {
+        const parsed = item.safeParse(raw);
+        return parsed.success ? [parsed.data as z.infer<T>] : [];
+      });
+      if (page.data.length > 0 && good.length === 0)
+        throw changed(path, 'no record has the fields unifi-mcp reads');
+      all.push(...good);
+      offset += page.data.length;
+      if (page.data.length === 0 || offset >= page.totalCount) return all;
+    }
+  }
+
   const site = (siteId: string, rest: string) => `/v1/sites/${encodeURIComponent(siteId)}${rest}`;
   const device = (siteId: string, deviceId: string, rest = '') =>
     site(siteId, `/devices/${encodeURIComponent(deviceId)}${rest}`);
@@ -255,7 +282,7 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     listDevices: (s) => list(site(s, '/devices'), officialDeviceSchema),
     deviceStats: (s, d) =>
       get(site(s, `/devices/${encodeURIComponent(d)}/statistics/latest`), deviceStatsSchema),
-    listClients: (s) => list(site(s, '/clients'), officialClientSchema),
+    listClients: (s) => listSkippingBad(site(s, '/clients'), officialClientSchema),
     listNetworks: (s) => list(site(s, '/networks'), officialNetworkSchema),
     listWifi: (s) => list(site(s, '/wifi/broadcasts'), wifiBroadcastSchema),
     listWans: (s) => list(site(s, '/wans'), wanSchema),

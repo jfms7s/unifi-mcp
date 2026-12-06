@@ -232,6 +232,23 @@ describe('unifi_authorize_guest / unifi_unauthorize_guest', () => {
     },
   );
 
+  it('runs when the official list also holds an unnamed client and a malformed record', async () => {
+    const page = withAccess('client-3', 'GUEST') as { data: unknown[]; totalCount: number };
+    page.data.push(
+      { type: 'WIRELESS', id: 'unnamed-official-id', name: null, macAddress: '02:00:00:00:00:f1' },
+      { id: 'no-type-official-id', name: 'broken' },
+    );
+    page.totalCount = page.data.length;
+    const { call, writes } = setup({ fixtures: { 'official-clients': page } });
+    expect(await call('unifi_authorize_guest', { client: 'client-3' })).toEqual({
+      changed: 'guest authorized',
+      client: 'client-3',
+    });
+    expect(writes).toEqual([
+      { method: 'POST', path: ACTIONS, body: { action: 'AUTHORIZE_GUEST_ACCESS' } },
+    ]);
+  });
+
   describe('with the official client list failing', () => {
     // A body without the page fields: the official read fails as endpoint-changed.
     const down = { fixtures: { 'official-clients': { broken: true } } };

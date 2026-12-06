@@ -65,7 +65,7 @@ export async function loadClients(
   const networkName = new Map(networks.map((n) => [n._id, n.name]));
   const records = known.map((k: KnownClient): ClientRecord => {
     const station = byMac.get(k.mac.toLowerCase());
-    const match = officialClients.find((o) => sameId(o.macAddress, k.mac));
+    const match = officialClients.find((o) => sameId(o.macAddress ?? undefined, k.mac));
     return {
       id: k.id,
       mac: k.mac,
