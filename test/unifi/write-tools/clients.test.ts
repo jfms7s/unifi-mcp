@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
 import { useServer } from '../helpers.js';
 import {
@@ -231,6 +231,73 @@ describe('unifi_authorize_guest / unifi_unauthorize_guest', () => {
       expect(writes).toEqual([]);
     },
   );
+
+  describe('with official records unifi-mcp could not read', () => {
+    // Skipped records are logged to stderr; keep the test output clean.
+    beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    /** The guest page with client-3's record missing `type`, plus `extra` records. */
+    const unreadable = (extra: unknown[] = []) => {
+      const page = withAccess('client-3', 'GUEST') as {
+        data: Record<string, unknown>[];
+        totalCount: number;
+      };
+      delete page.data.find((c) => c.macAddress === CLIENT_3_MAC)!.type;
+      page.data.push(...(extra as Record<string, unknown>[]));
+      page.totalCount = page.data.length;
+      return { fixtures: { 'official-clients': page } };
+    };
+
+    it.each(['unifi_authorize_guest', 'unifi_unauthorize_guest'])(
+      '%s on a client whose official record was skipped says so; nothing sent',
+      async (tool) => {
+        const { call, writes } = setup(unreadable());
+        await expect(call(tool, { client: 'client-3' })).rejects.toThrow(
+          'client-3 has no official id: the official API listed it, but its record lacks fields unifi-mcp reads',
+        );
+        expect(writes).toEqual([]);
+      },
+    );
+
+    it('an unlisted client is still "may be offline" when every skipped record has a MAC', async () => {
+      const { call, writes } = setup(unreadable());
+      await expect(call('unifi_authorize_guest', { client: 'client-50' })).rejects.toThrow(
+        /^client-50 isn't known to the official API; it may be offline$/,
+      );
+      expect(writes).toEqual([]);
+    });
+
+    it('runs when the official list also holds an unnamed client and a malformed record', async () => {
+      const page = withAccess('client-3', 'GUEST') as { data: unknown[]; totalCount: number };
+      page.data.push(
+        {
+          type: 'WIRELESS',
+          id: 'unnamed-official-id',
+          name: null,
+          macAddress: '02:00:00:00:00:f1',
+        },
+        { id: 'no-type-official-id', name: 'broken' },
+      );
+      page.totalCount = page.data.length;
+      const { call, writes } = setup({ fixtures: { 'official-clients': page } });
+      expect(await call('unifi_authorize_guest', { client: 'client-3' })).toEqual({
+        changed: 'guest authorized',
+        client: 'client-3',
+      });
+      expect(writes).toEqual([
+        { method: 'POST', path: ACTIONS, body: { action: 'AUTHORIZE_GUEST_ACCESS' } },
+      ]);
+    });
+
+    it('an unlisted client may also be a skipped record with no MAC, and the refusal says so', async () => {
+      const { call, writes } = setup(unreadable([{ id: 'no-mac-official-id' }]));
+      await expect(call('unifi_authorize_guest', { client: 'client-50' })).rejects.toThrow(
+        "client-50 isn't known to the official API; it may be offline, or be one of 1 official client record with no MAC that unifi-mcp couldn't read",
+      );
+      expect(writes).toEqual([]);
+    });
+  });
 
   describe('with the official client list failing', () => {
     // A body without the page fields: the official read fails as endpoint-changed.

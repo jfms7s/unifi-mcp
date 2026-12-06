@@ -146,6 +146,20 @@ describe('unifi_overview', () => {
     );
   });
 
+  it('official records that could not be read are left out of the counts, with a note', async () => {
+    const { deps, call } = setup();
+    const { records } = await deps.official.listClients('x');
+    deps.official.listClients = async () => ({
+      records: records.slice(1),
+      skipped: [{ id: records[0]!.id }, {}],
+    });
+    const overview = (await call('unifi_overview')) as Shape & { clientsNote: string };
+    expect(overview.clients.total).toBe(records.length - 1);
+    expect(overview.clientsNote).toBe(
+      "2 client records from the official API couldn't be read and are missing from these counts",
+    );
+  });
+
   it('has no client note while the official client list answers', async () => {
     const { call } = setup();
     expect(await call('unifi_overview')).not.toHaveProperty('clientsNote');
@@ -468,10 +482,29 @@ describe('official client join', () => {
 
   it('still finds a client with no official match', async () => {
     const { deps, call } = setup();
-    deps.official.listClients = async () => [];
+    deps.official.listClients = async () => ({ records: [], skipped: [] });
     const found = (await call('unifi_get_client', { client: '02:00:00:00:00:05' })) as Row;
     expect(found.name).toBe('client-1');
     expect(found).not.toHaveProperty('officialId');
+  });
+
+  it('official records that could not be read give list_clients and get_client a note', async () => {
+    const { deps, call } = setup();
+    const { records } = await deps.official.listClients('x');
+    const client1 = records.find((c) => c.id === OFFICIAL_ID)!;
+    deps.official.listClients = async () => ({
+      records: records.filter((c) => c !== client1),
+      skipped: [{ id: OFFICIAL_ID, macAddress: client1.macAddress! }],
+    });
+    const note =
+      "1 client record from the official API couldn't be read; those clients have no official id or access type, so guest actions on them are unavailable";
+    const list = (await call('unifi_list_clients')) as { total: number; note: string };
+    expect(list.total).toBe(31);
+    expect(list.note).toBe(note);
+    const found = (await call('unifi_get_client', { client: '02:00:00:00:00:05' })) as Row;
+    expect(found.name).toBe('client-1');
+    expect(found).not.toHaveProperty('officialId');
+    expect(found.note).toBe(note);
   });
 
   it('a failing official client list leaves legacy-only records and a note', async () => {
