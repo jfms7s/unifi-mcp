@@ -85,12 +85,57 @@ jobs:
         uses: jfms7s/eng-metrics-lab/action@961b196f18ec58c1fc42cdd0e7e000094a39f545 # v0.4.0
         continue-on-error: true
 
-  build-push:
+  # Runs on every event, pull requests included, with no registry login and no
+  # push: builds the amd64 image, starts it with dummy env (UNIFI_URL points at
+  # a closed local port, so it never reaches a real console) and requires
+  # /healthz to answer and /mcp to refuse an unauthenticated request.
+  image-smoke:
     needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build amd64 image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: unifi-mcp:ci
+
+      - name: Smoke-test the image
+        run: |
+          trap 'docker rm -f unifi-mcp-smoke >/dev/null 2>&1 || true' EXIT
+          fail() { echo "::error::$1"; docker logs unifi-mcp-smoke; exit 1; }
+          docker run -d --name unifi-mcp-smoke -p 127.0.0.1:3000:3000 \
+            -e UNIFI_URL=https://127.0.0.1:9 \
+            -e UNIFI_API_KEY=dummy-unifi-api-key \
+            -e UNIFI_TLS_FINGERPRINT=0000000000000000000000000000000000000000000000000000000000000000 \
+            -e UNIFI_MCP_TOKEN=dummy-mcp-token \
+            unifi-mcp:ci
+          curl -fsS -o /dev/null --max-time 2 --retry 30 --retry-delay 1 --retry-all-errors --retry-max-time 30 \
+            http://127.0.0.1:3000/healthz || fail "/healthz did not answer 200 within 30 s"
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST http://127.0.0.1:3000/mcp || true)
+          [ "$code" = 401 ] || fail "unauthenticated POST /mcp returned $code, expected 401"
+          echo "smoke test passed"
+
+  build-push:
+    needs: [test, image-smoke]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Only this job pushes to GHCR; the test job (and PR runs) keep a read-only token.
+    # It runs only after image-smoke has started this commit's amd64 image in the same run.
     permissions:
       contents: read
       packages: write
