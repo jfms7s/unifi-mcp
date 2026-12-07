@@ -19,7 +19,10 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS deps
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+# Fails the build if a production dependency ever ships a native addon: this tree is installed on the
+# build platform without install scripts and copied as is into every target platform's image.
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+    && ! find node_modules -name '*.node' | grep -q .
 
 FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 WORKDIR /app
