@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { UnifiApiError } from '../http/errors.js';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { limitInput, parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
+import { limitInput, siteInput, sinceInput, untilInput } from './inputs.js';
 import {
   dnsRecord,
   groupPolicies,
@@ -13,7 +13,7 @@ import type { FirewallRule, NetworkConf, WlanConf } from './legacy.js';
 import { sameText } from './lookup.js';
 import type { AclRule, FirewallPolicy, FirewallZone, TrafficList } from './official.js';
 import { applyAccepted, auditPosture, loadPostureInput, skippedRules } from './posture.js';
-import { EVENT_CEILING, READ, coverageNote, type ReadDeps } from './read-common.js';
+import { READ, coverageNote, scanLog, siteAndRange, type ReadDeps } from './read-common.js';
 import { compact, cut, iso, renderMessage } from './shape.js';
 
 export const LEGACY_RULES_LABEL = 'legacy rules (read-only until Zone-Based Firewall is on)';
@@ -66,13 +66,15 @@ function duplicateNote(policies: FirewallPolicy[], names: FirewallNames): string
   return `${total} user-defined policies are ${groups.length} rules, ${each} (${ips}see unifi_posture_audit duplicate-policies)`;
 }
 
-const aclEndpoint = (e: AclRule['sourceFilter'], names: FirewallNames) => {
+const endpointTarget = (e: NonNullable<AclRule['sourceFilter']>, names: FirewallNames): string =>
+  e.networkIds?.map((id) => names.network(id) ?? id).join(', ') ??
+  e.ipAddressesOrSubnets?.join(',') ??
+  e.macAddresses?.join(',') ??
+  e.type.toLowerCase();
+
+export const aclEndpoint = (e: AclRule['sourceFilter'], names: FirewallNames): string => {
   if (!e) return 'any';
-  const what =
-    e.networkIds?.map((id) => names.network(id) ?? id).join(', ') ??
-    e.ipAddressesOrSubnets?.join(',') ??
-    e.macAddresses?.join(',') ??
-    e.type.toLowerCase();
+  const what = endpointTarget(e, names);
   return e.portFilter?.length ? `${what} port ${e.portFilter.join(',')}` : what;
 };
 
@@ -98,7 +100,6 @@ const namesOf = (networks: NetworkConf[]) => {
 
 export function createSecurityTools(deps: ReadDeps): ToolDefinition[] {
   const { official, legacy, syslog, sites } = deps;
-  const now = deps.now ?? Date.now;
 
   return [
     defineTool({
@@ -340,17 +341,17 @@ export function createSecurityTools(deps: ReadDeps): ToolDefinition[] {
       },
       annotations: READ,
       handler: async (a) => {
-        const site = await sites.resolve(a.site);
-        const range = parseRange(a.since, a.until, '7d', now());
-        const scan = await syslog.scan(site.ref, {
-          ...range,
-          ceiling: EVENT_CEILING,
-          filter: (e) =>
+        const { site, range } = await siteAndRange(deps, a, '7d');
+        const scan = await scanLog(
+          syslog,
+          site.ref,
+          range,
+          (e) =>
             e.category === 'AUDIT' &&
             (a.actor === undefined ||
               sameText(e.parameters.ADMIN?.name, a.actor) ||
               sameText(e.parameters.ADMIN?.id, a.actor)),
-        });
+        );
         const newestFirst = [...scan.entries].sort((x, y) => y.timestamp - x.timestamp);
         const { rows, truncated } = cut(newestFirst, a.limit);
         return compact({

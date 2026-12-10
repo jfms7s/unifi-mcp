@@ -1,12 +1,11 @@
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
-import { EVENT_CEILING, READ, type ReadDeps } from './read-common.js';
+import { siteInput, sinceInput, untilInput } from './inputs.js';
+import { READ, scanLog, siteAndRange, type ReadDeps } from './read-common.js';
 import { summariseThreats } from './threats.js';
 
 export function createThreatTools(deps: ReadDeps): ToolDefinition[] {
-  const { syslog, legacy, sites } = deps;
-  const now = deps.now ?? Date.now;
+  const { syslog, legacy } = deps;
 
   return [
     defineTool({
@@ -27,14 +26,9 @@ export function createThreatTools(deps: ReadDeps): ToolDefinition[] {
       },
       annotations: READ,
       handler: async (a) => {
-        const site = await sites.resolve(a.site);
-        const range = parseRange(a.since, a.until, '7d', now());
+        const { site, range } = await siteAndRange(deps, a, '7d');
         const [scan, forwards, clients] = await Promise.all([
-          syslog.scan(site.ref, {
-            ...range,
-            ceiling: EVENT_CEILING,
-            filter: (e) => e.category === 'SECURITY',
-          }),
+          scanLog(syslog, site.ref, range, (e) => e.category === 'SECURITY'),
           legacy.portForwards(site.ref),
           legacy.knownClients(site.ref),
         ]);

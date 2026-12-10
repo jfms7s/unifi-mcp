@@ -1,3 +1,4 @@
+import { parseRange } from './inputs.js';
 import type { LegacyApi } from './legacy.js';
 import type { OfficialApi } from './official.js';
 import type { AcceptedFinding } from './posture.js';
@@ -36,3 +37,22 @@ export const severityRank = (s: SyslogEntry['severity']): number => SEVERITIES.i
 /** What a scan that stopped at the ceiling tells the reader, never a partial range passed off as whole. */
 export const coverageNote = (truncatedAt: number): string =>
   `stopped at ${EVENT_CEILING} events, range only covered back to ${new Date(truncatedAt).toISOString()}`;
+
+/** Scans the system log over `range` newest first, up to the shared ceiling, keeping entries `filter` accepts. */
+export const scanLog = (
+  syslog: SyslogApi,
+  ref: string,
+  range: { from: number; to: number },
+  filter: (e: SyslogEntry) => boolean,
+) => syslog.scan(ref, { ...range, ceiling: EVENT_CEILING, filter });
+
+/** The site a log-reading tool names and the time range it asks for, `defaultSpan` back from now when `since` is left out. */
+export async function siteAndRange(
+  deps: Pick<ReadDeps, 'sites' | 'now'>,
+  a: { site?: string; since?: string; until?: string },
+  defaultSpan: string,
+) {
+  const site = await deps.sites.resolve(a.site);
+  const range = parseRange(a.since, a.until, defaultSpan, (deps.now ?? Date.now)());
+  return { site, range };
+}
