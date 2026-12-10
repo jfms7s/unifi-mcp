@@ -152,15 +152,21 @@ function redactSecrets(text: string, secrets: readonly string[]): string {
   return secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text);
 }
 
-function resolveTarget(config: UnifiMcpConfig, api: Api, consoleDispatcher: Dispatcher): Target {
+/** The console's origin, key and pinned dispatcher, fixed when the client is created. */
+interface ConsoleTarget {
+  origin: string;
+  key: string;
+  dispatcher: Dispatcher;
+}
+
+function resolveTarget(config: UnifiMcpConfig, api: Api, consoleTarget: ConsoleTarget): Target {
   if (api === 'sitemanager') {
     if (!config.siteManagerApiKey) {
       throw new Error('Site Manager is not configured (UNIFI_SITE_MANAGER_API_KEY)');
     }
     return { origin: SITE_MANAGER_URL, prefix: '', key: config.siteManagerApiKey };
   }
-  const { baseUrl, apiKey } = config.console;
-  return { origin: baseUrl, prefix: BASE_PATHS[api], key: apiKey, dispatcher: consoleDispatcher };
+  return { ...consoleTarget, prefix: BASE_PATHS[api] };
 }
 
 function buildHeaders(key: string, hasBody: boolean): Record<string, string> {
@@ -220,9 +226,14 @@ export function createUnifiHttpClient(
 ): UnifiHttpClient {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const doFetch: FetchFn = opts.fetch ?? undiciFetch;
+  const { baseUrl, apiKey, tls } = config.console;
   // Only the console is pinned; Site Manager is a public service with a CA-signed certificate.
-  const consoleDispatcher = createConsoleDispatcher(config.console.tls);
-  const secrets = [config.console.apiKey, config.siteManagerApiKey].filter((s): s is string => !!s);
+  const consoleTarget: ConsoleTarget = {
+    origin: baseUrl,
+    key: apiKey,
+    dispatcher: createConsoleDispatcher(tls),
+  };
+  const secrets = [apiKey, config.siteManagerApiKey].filter((s): s is string => !!s);
 
   async function request<T>(
     api: Api,
@@ -230,7 +241,7 @@ export function createUnifiHttpClient(
     path: string,
     ro: RequestOptions = {},
   ): Promise<T | undefined> {
-    const { origin, prefix, key, dispatcher } = resolveTarget(config, api, consoleDispatcher);
+    const { origin, prefix, key, dispatcher } = resolveTarget(config, api, consoleTarget);
     const fullPath = `${prefix}${path}`;
     const url = `${origin}${fullPath}${buildQuery(ro.query)}`;
     const fail: Fail = (kind, detail, status) =>
