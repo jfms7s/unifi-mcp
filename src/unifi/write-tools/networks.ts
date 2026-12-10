@@ -14,7 +14,7 @@ import { wholeUpdate, type Plain } from './objects.js';
  * GET fields the `Create or update Network` schema has none of (10.6.109,
  * every management variant): server-assigned, so left out of the PUT.
  */
-export const NETWORK_READ_ONLY = ['id', 'metadata', 'default'] as const;
+const NETWORK_READ_ONLY = ['id', 'metadata', 'default'] as const;
 
 const nested = (what: string) =>
   z.record(z.string(), z.unknown()).describe(`${what} (official request schema)`);

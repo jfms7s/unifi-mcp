@@ -13,9 +13,9 @@ import { compact } from '../shape.js';
 import { write, type WriteDeps } from './common.js';
 import { findZone, loadFirewall, type FirewallState } from './firewall-common.js';
 
-export const BLOCKLIST = 'unifi-mcp blocklist';
-export const INBOUND = 'unifi-mcp blocklist inbound';
-export const OUTBOUND = 'unifi-mcp blocklist outbound';
+const BLOCKLIST = 'unifi-mcp blocklist';
+const INBOUND = 'unifi-mcp blocklist inbound';
+const OUTBOUND = 'unifi-mcp blocklist outbound';
 
 const OCTET = '(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 const IPV4_OR_CIDR = new RegExp(`^${OCTET}(\\.${OCTET}){3}(/(3[0-2]|[12]?\\d))?$`);
@@ -37,7 +37,7 @@ const itemFor = (ip: string) => ({ type: ip.includes('/') ? 'SUBNET' : 'IP_ADDRE
  * (203.0.113.9/24 is 203.0.113.0/24), so a member is found however it is
  * written. A value that is not IPv4 is kept as it is.
  */
-export function canonicalIp(value: string): string {
+function canonicalIp(value: string): string {
   if (!IPV4_OR_CIDR.test(value)) return value;
   const [address = '', bits] = value.split('/');
   const prefix = bits === undefined ? 32 : Number(bits);

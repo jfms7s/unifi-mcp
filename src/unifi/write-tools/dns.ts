@@ -12,7 +12,7 @@ import { easyCreate } from './easy-create.js';
 import { mergeUpdate } from './firewall-common.js';
 import type { Plain } from './objects.js';
 
-export const DNS_READ_ONLY = ['id', 'metadata'] as const;
+const DNS_READ_ONLY = ['id', 'metadata'] as const;
 
 /** Every field of `Create or update DNS policy` across its types (A, AAAA, CNAME, MX, SRV, TXT, forward). */
 const dnsFields = {

@@ -10,7 +10,7 @@ import { write, type WriteDeps } from './common.js';
 import { itemAddress, mergeUpdate, policiesUsing, type FirewallState } from './firewall-common.js';
 import { resolveFirewall } from './firewall-site.js';
 
-export const LIST_READ_ONLY = ['id', 'metadata'] as const;
+const LIST_READ_ONLY = ['id', 'metadata'] as const;
 
 const itemsInput = z
   .array(z.record(z.string(), z.unknown()))
@@ -26,7 +26,7 @@ const listInput = z.string().min(1).describe('Traffic matching list id or exact 
  * matched as before by every policy using the list. Any other list (ports,
  * IPv6) affects whatever its policies reach.
  */
-export function listChangeTarget(
+function listChangeTarget(
   before: TrafficList['items'],
   after: TrafficList['items'],
   type: string,

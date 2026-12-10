@@ -24,7 +24,7 @@ function quoted(s: string): string {
 }
 
 /** The official filter for a bulk delete; ids are validated GUIDs, so they go in bare. */
-export function voucherFilter(opts: { ids?: string[]; name?: string; expired?: boolean }): string {
+function voucherFilter(opts: { ids?: string[]; name?: string; expired?: boolean }): string {
   const parts = [
     opts.ids && `id.in(${opts.ids.join(', ')})`,
     opts.name !== undefined && `name.eq(${quoted(opts.name)})`,

@@ -16,7 +16,7 @@ import { applyAccepted, auditPosture, loadPostureInput, skippedRules } from './p
 import { READ, coverageNote, scanLog, siteAndRange, type ReadDeps } from './read-common.js';
 import { compact, cut, iso, renderMessage } from './shape.js';
 
-export const LEGACY_RULES_LABEL = 'legacy rules (read-only until Zone-Based Firewall is on)';
+const LEGACY_RULES_LABEL = 'legacy rules (read-only until Zone-Based Firewall is on)';
 
 const nonEmpty = (s: string | undefined) => (s ? s : undefined);
 

@@ -24,7 +24,7 @@ import { resolveFirewall } from './firewall-site.js';
 import { diff, protectedNetworkTarget, type Plain } from './objects.js';
 
 /** GET fields the `Create or update firewall policy` schema has no place for. */
-export const POLICY_READ_ONLY = ['id', 'metadata', 'index'] as const;
+const POLICY_READ_ONLY = ['id', 'metadata', 'index'] as const;
 
 /** The R20 narrowing, in the README's terms. */
 const ZONE_NOTE =
