@@ -168,6 +168,18 @@ describe('unifi_traffic_report', () => {
     ).rejects.toThrow(/No client/);
   });
 
+  it('refuses to guess between devices or clients in a traffic report', async () => {
+    const { call } = setup();
+    const d = (await call('unifi_traffic_report', { scope: 'ap', device: 'device-' })) as {
+      ambiguous?: boolean;
+    };
+    expect(d.ambiguous).toBe(true);
+    const c = (await call('unifi_traffic_report', { scope: 'client', client: 'client-' })) as {
+      ambiguous?: boolean;
+    };
+    expect(c.ambiguous).toBe(true);
+  });
+
   it.each(['site', 'client'])(
     'rejects a device for a %s report instead of ignoring it',
     async (scope) => {
@@ -374,6 +386,23 @@ describe('unifi_top_apps', () => {
     const r = (await call('unifi_top_apps')) as Apps;
     expect(r.apps[0]?.name).toBe('app 3');
     expect(r.categories[0]?.name).toBe('Instant messengers');
+    expect(r.note).toMatch(/catalogue/i);
+  });
+
+  it('falls back to category ids with a note when only the category catalogue is unavailable', async () => {
+    const { deps, call } = setup();
+    deps.official.listDpiCategories = async () => {
+      throw new Error('categories down');
+    };
+    deps.legacy.siteDpi = async () => [
+      {
+        by_app: [{ app: 3, cat: 0, rx_bytes: 1, tx_bytes: 1 }],
+        by_cat: [{ cat: 0, rx_bytes: 1, tx_bytes: 1 }],
+      },
+    ];
+    const r = (await call('unifi_top_apps')) as Apps;
+    expect(r.apps[0]).toMatchObject({ name: 'ICQ', category: 'category 0' });
+    expect(r.categories[0]?.name).toBe('category 0');
     expect(r.note).toMatch(/catalogue/i);
   });
 
