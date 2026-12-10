@@ -74,73 +74,94 @@ const PREFIXES = [
   ['/proxy/network/api', 'legacy'],
 ] as const;
 
+/** The ZBF-not-configured 400, for firewall zone and policy reads when `zbfOff`. */
+function zbfOffReply(): Response {
+  const zbf = liveFixture('official-firewall-zbf-disabled') as { status: number; body: unknown };
+  return HttpResponse.json(zbf.body as never, { status: zbf.status });
+}
+
+/** A detail GET answers with that row of the list fixture, as the console would. */
+function detailReply(detail: RegExpExecArray, opts: ConsoleOptions): Response {
+  const [, list = '', id] = detail;
+  const page = (opts.fixtures?.[list] ?? liveFixture(list)) as { data: Array<{ id: string }> };
+  const row = page.data.find((r) => r.id === id);
+  return row
+    ? HttpResponse.json(row as never)
+    : HttpResponse.json({ statusCode: 404, code: 'api.err.NotFound' }, { status: 404 });
+}
+
+/** A fixture answered by name, unless the test replaced it (then `undefined`: fall through). */
+function derivedReply(name: string, request: Request, opts: ConsoleOptions): Response | undefined {
+  if (opts.fixtures?.[name] !== undefined) return undefined;
+  if (name === 'official-firewall-policies-ordering') {
+    const query = Object.fromEntries(new URL(request.url).searchParams);
+    return HttpResponse.json(orderingFor(query) as never);
+  }
+  const detail = DETAIL.exec(name);
+  return detail ? detailReply(detail, opts) : undefined;
+}
+
+/** A plain fixture's body: the test's override, the topology's stat/device, or the capture. */
+function fixtureReply(name: string, opts: ConsoleOptions): Response {
+  const body =
+    opts.fixtures?.[name] ??
+    (name === 'legacy-stat-device' ? statDevice(opts.links ?? LIVE_LINKS) : liveFixture(name));
+  return HttpResponse.json(body as never);
+}
+
+/** What a GET under /proxy/network answers. */
+function readReply(request: Request, opts: ConsoleOptions): Response {
+  const path = new URL(request.url).pathname;
+  const [prefix, api] = PREFIXES.find(([p]) => path.startsWith(`${p}/`)) ?? [];
+  if (prefix === undefined || api === undefined) throw new Error(`no fixture for ${path}`);
+  if (opts.zbfOff && ZBF_PATH.test(path)) return zbfOffReply();
+  const name = fixtureName(api, path.slice(prefix.length));
+  const site = siteOf(path, opts);
+  if (site?.fixtures?.[name] !== undefined) return HttpResponse.json(site.fixtures[name] as never);
+  if (name === 'official-sites' && opts.extraSites) {
+    return HttpResponse.json(sitesWith(opts.extraSites) as never);
+  }
+  return derivedReply(name, request, opts) ?? fixtureReply(name, opts);
+}
+
+/** A POST, PUT or DELETE as the test will assert on it. */
+async function recordedWrite(request: Request): Promise<Write> {
+  const url = new URL(request.url);
+  const text = await request.text();
+  return {
+    method: request.method,
+    path: url.pathname,
+    body: text ? (JSON.parse(text) as unknown) : undefined,
+    ...(url.search ? { query: Object.fromEntries(url.searchParams) } : {}),
+  };
+}
+
+/** What a write answers: legacy always ok, official by `officialReply`. */
+function writeReply(write: Write, opts: ConsoleOptions): Response {
+  if (write.path.startsWith('/proxy/network/api/')) {
+    return HttpResponse.json({ meta: { rc: 'ok' }, data: [] });
+  }
+  const reply =
+    typeof opts.officialReply === 'function'
+      ? (opts.officialReply as (w: Write) => unknown)(write)
+      : opts.officialReply;
+  if (reply instanceof Response) return reply;
+  return reply === undefined
+    ? new HttpResponse(null, { status: 200 })
+    : HttpResponse.json(reply as never);
+}
+
 export function fakeWriteConsole(server: SetupServer, opts: ConsoleOptions = {}) {
   const writes: Write[] = [];
   const onWrite = vi.fn((w: Write) => void writes.push(w));
 
   server.use(
-    http.get(`${BASE}/proxy/network/*`, ({ request }) => {
-      const path = new URL(request.url).pathname;
-      const [prefix, api] = PREFIXES.find(([p]) => path.startsWith(`${p}/`)) ?? [];
-      if (prefix === undefined || api === undefined) throw new Error(`no fixture for ${path}`);
-      if (opts.zbfOff && ZBF_PATH.test(path)) {
-        const zbf = liveFixture('official-firewall-zbf-disabled') as {
-          status: number;
-          body: unknown;
-        };
-        return HttpResponse.json(zbf.body as never, { status: zbf.status });
-      }
-      const name = fixtureName(api, path.slice(prefix.length));
-      const site = siteOf(path, opts);
-      if (site?.fixtures?.[name] !== undefined)
-        return HttpResponse.json(site.fixtures[name] as never);
-      if (name === 'official-sites' && opts.extraSites) {
-        return HttpResponse.json(sitesWith(opts.extraSites) as never);
-      }
-      if (name === 'official-firewall-policies-ordering' && opts.fixtures?.[name] === undefined) {
-        const query = Object.fromEntries(new URL(request.url).searchParams);
-        return HttpResponse.json(orderingFor(query) as never);
-      }
-      const detail = DETAIL.exec(name);
-      if (detail && opts.fixtures?.[name] === undefined) {
-        // A detail GET answers with that row of the list fixture, as the console would.
-        const [, list = '', id] = detail;
-        const page = (opts.fixtures?.[list] ?? liveFixture(list)) as {
-          data: Array<{ id: string }>;
-        };
-        const row = page.data.find((r) => r.id === id);
-        return row
-          ? HttpResponse.json(row as never)
-          : HttpResponse.json({ statusCode: 404, code: 'api.err.NotFound' }, { status: 404 });
-      }
-      const body =
-        opts.fixtures?.[name] ??
-        (name === 'legacy-stat-device' ? statDevice(opts.links ?? LIVE_LINKS) : liveFixture(name));
-      return HttpResponse.json(body as never);
-    }),
+    http.get(`${BASE}/proxy/network/*`, ({ request }) => readReply(request, opts)),
     ...[http.post, http.put, http.delete].map((verb) =>
       verb(`${BASE}/proxy/network/*`, async ({ request }) => {
-        const path = new URL(request.url).pathname;
-        const text = await request.text();
-        const url = new URL(request.url);
-        const write: Write = {
-          method: request.method,
-          path,
-          body: text ? (JSON.parse(text) as unknown) : undefined,
-          ...(url.search ? { query: Object.fromEntries(url.searchParams) } : {}),
-        };
+        const write = await recordedWrite(request);
         onWrite(write);
-        if (path.startsWith('/proxy/network/api/')) {
-          return HttpResponse.json({ meta: { rc: 'ok' }, data: [] });
-        }
-        const reply =
-          typeof opts.officialReply === 'function'
-            ? (opts.officialReply as (w: Write) => unknown)(write)
-            : opts.officialReply;
-        if (reply instanceof Response) return reply;
-        return reply === undefined
-          ? new HttpResponse(null, { status: 200 })
-          : HttpResponse.json(reply as never);
+        return writeReply(write, opts);
       }),
     ),
   );
