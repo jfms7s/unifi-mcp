@@ -129,18 +129,6 @@ const cases: Case[] = [
   },
 ];
 
-function serve(c: Case, body: unknown) {
-  const handler = c.method === 'POST' ? http.post : http.get;
-  server.use(handler(`${LEGACY}/${c.endpoint}`, () => HttpResponse.json(body as never)));
-  for (const extra of c.also ?? []) {
-    server.use(
-      http.get(`${LEGACY}/${extra.endpoint}`, () =>
-        HttpResponse.json(liveFixture(extra.fixture) as never),
-      ),
-    );
-  }
-}
-
 function serveRaw(c: Case, respond: () => Response) {
   const handler = c.method === 'POST' ? http.post : http.get;
   server.use(handler(`${LEGACY}/${c.endpoint}`, respond));
@@ -151,6 +139,15 @@ function serveRaw(c: Case, respond: () => Response) {
       ),
     );
   }
+}
+
+function serve(c: Case, body: unknown) {
+  serveRaw(c, () => HttpResponse.json(body as never));
+}
+
+/** stat/device answers with this body. */
+function serveStatDevice(body: unknown) {
+  server.use(http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(body as never)));
 }
 
 describe('legacy API parses the live fixtures', () => {
@@ -347,9 +344,7 @@ describe('legacy API maps rows for tools', () => {
 
   it('deviceLinks reads each device uplink from stat/device, last_uplink when offline (R15)', async () => {
     const specs = LIVE_LINKS.map((l) => (l.mac === FLEX_MAC ? { ...l, offline: true } : l));
-    server.use(
-      http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(statDevice(specs) as never)),
-    );
+    serveStatDevice(statDevice(specs));
     expect(await legacy().deviceLinks(REF)).toEqual([
       { mac: GW_MAC, name: 'Gateway CGU' },
       { mac: '02:00:00:00:00:02', name: 'device-2', uplinkMac: GW_MAC, uplinkPort: 3 },
@@ -359,11 +354,7 @@ describe('legacy API maps rows for tools', () => {
   });
 
   it('devices reads uplink, ports and radios from the captured stat/device', async () => {
-    server.use(
-      http.get(`${LEGACY}/stat/device`, () =>
-        HttpResponse.json(liveFixture('legacy-stat-device') as never),
-      ),
-    );
+    serveStatDevice(liveFixture('legacy-stat-device'));
     const rows = await legacy().devices(REF);
     const gw = rows.find((d) => d.mac === GW_MAC)!;
     expect(gw).toMatchObject({ type: 'udm' });
@@ -379,9 +370,7 @@ describe('legacy API maps rows for tools', () => {
 
   it('devices: an offline device has only where it last hung', async () => {
     const specs = LIVE_LINKS.map((l) => (l.mac === FLEX_MAC ? { ...l, offline: true } : l));
-    server.use(
-      http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(statDevice(specs) as never)),
-    );
+    serveStatDevice(statDevice(specs));
     const flex = (await legacy().devices(REF)).find((d) => d.mac === FLEX_MAC)!;
     expect(flex.uplinkMac).toBeUndefined();
     expect(flex).toMatchObject({ lastUplinkMac: GW_MAC, lastUplinkPort: 4 });
@@ -392,10 +381,8 @@ describe('legacy API maps rows for tools', () => {
       data: Array<{ port_table: Record<string, unknown>[] }>;
     };
     delete body.data[0]!.port_table[0]!.up;
-    server.use(
-      http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(body as never)),
-      sysinfoHandler(),
-    );
+    serveStatDevice(body);
+    server.use(sysinfoHandler());
     expect((await failure(legacy().devices(REF))).kind).toBe('endpoint-changed');
   });
 
@@ -403,17 +390,15 @@ describe('legacy API maps rows for tools', () => {
     const body = statDevice(LIVE_LINKS) as { data: Record<string, unknown>[] };
     body.data[1]!.port_table = [{ port_idx: 1 }, { up: true }];
     body.data[3]!.radio_table_stats = [{ channel: 11 }];
-    server.use(http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(body as never)));
+    serveStatDevice(body);
     expect(await legacy().deviceLinks(REF)).toHaveLength(4);
   });
 
   it('deviceLinks: a row without its mac is a changed endpoint', async () => {
     const body = statDevice(LIVE_LINKS) as { data: Record<string, unknown>[] };
     delete body.data[1]!.mac;
-    server.use(
-      http.get(`${LEGACY}/stat/device`, () => HttpResponse.json(body as never)),
-      sysinfoHandler(),
-    );
+    serveStatDevice(body);
+    server.use(sysinfoHandler());
     expect((await failure(legacy().deviceLinks(REF))).kind).toBe('endpoint-changed');
   });
 
