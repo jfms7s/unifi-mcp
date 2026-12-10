@@ -74,17 +74,17 @@ const label = (p: Param): string | undefined => p?.name || p?.id;
  */
 function isPrivate(ip: string): boolean {
   const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip);
-  if (m) {
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    return (
-      a === 10 ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254)
-    );
-  }
+  if (m) return isPrivateV4(Number(m[1]), Number(m[2]));
   return /^fd[0-9a-f]{2}:/i.test(ip) || /^fe[89ab][0-9a-f]:/i.test(ip);
+}
+
+/** The IPv4 LAN ranges, by first and second octet. */
+function isPrivateV4(a: number, b: number): boolean {
+  if (a === 10) return true;
+  if (a === 172) return b >= 16 && b <= 31;
+  if (a === 192) return b === 168;
+  if (a === 100) return b >= 64 && b <= 127;
+  return a === 169 && b === 254;
 }
 
 /** `name (ip)` for a LAN address a known client holds, else the address. */
@@ -93,49 +93,63 @@ function lanAddress(ip: string, clients: KnownClient[]): string {
   return name && name !== ip ? `${name} (${ip})` : ip;
 }
 
+function classifyInbound(p: SyslogEntry['parameters']): Classified {
+  const lan = p.DST_CLIENT;
+  const lanSide = label(lan) ?? label(p.DST_IP) ?? 'unknown client';
+  return {
+    direction: 'inbound',
+    lanSide,
+    lanId: lan?.id ?? lanSide,
+    lanIp: p.DST_IP?.id,
+    remote: label(p.SRC_IP),
+  };
+}
+
+function classifyOutbound(p: SyslogEntry['parameters']): Classified {
+  const lan = p.SRC_CLIENT;
+  const lanSide = label(lan) ?? label(p.SRC_IP) ?? 'unknown client';
+  return { direction: 'outbound', lanSide, lanId: lan?.id ?? lanSide, remote: label(p.DST_IP) };
+}
+
+/** `name (ip)` for a client with an address, the client alone, or the bare address. */
+function blockTarget(
+  client: string | undefined,
+  ip: string | undefined,
+  clients: KnownClient[],
+): string | undefined {
+  if (client && ip) return `${client} (${ip})`;
+  return client ?? (ip ? lanAddress(ip, clients) : undefined);
+}
+
+function blockLanSide(trigger: string, target: string | undefined, outbound: boolean): string {
+  if (!target) return trigger;
+  return outbound ? `${trigger}, outbound from ${target}` : `${trigger} -> ${target}`;
+}
+
+function classifyBlocked(p: SyslogEntry['parameters'], clients: KnownClient[]): Classified {
+  // By rule, then by the LAN address it blocked, so one rule over many hosts
+  // reads apart. A private DST is the LAN side (inbound, or LAN to LAN);
+  // else a private SRC is, and the block stopped it going out.
+  const trigger = p.TRIGGER?.name ?? 'firewall';
+  const dst = p.DST_IP?.id;
+  const src = p.SRC_IP?.id;
+  const outbound = !(dst && isPrivate(dst)) && src !== undefined && isPrivate(src);
+  const [ip, client, remote] = outbound
+    ? [src, label(p.SRC_CLIENT), label(p.DST_IP)]
+    : [dst, label(p.DST_CLIENT), label(p.SRC_IP)];
+  return {
+    direction: 'blocked',
+    lanSide: blockLanSide(trigger, blockTarget(client, ip, clients), outbound),
+    lanId: `${p.TRIGGER?.id ?? trigger}\u0000${outbound ? 'out' : 'in'}\u0000${ip ?? ''}`,
+    remote,
+  };
+}
+
 function classify(e: SyslogEntry, clients: KnownClient[]): Classified {
   const p = e.parameters;
-  if (e.key.endsWith('_KNOWN_DESTINATION_CLIENT')) {
-    const lan = p.DST_CLIENT;
-    const lanSide = label(lan) ?? label(p.DST_IP) ?? 'unknown client';
-    return {
-      direction: 'inbound',
-      lanSide,
-      lanId: lan?.id ?? lanSide,
-      lanIp: p.DST_IP?.id,
-      remote: label(p.SRC_IP),
-    };
-  }
-  if (e.key.endsWith('_KNOWN_SOURCE_CLIENT')) {
-    const lan = p.SRC_CLIENT;
-    const lanSide = label(lan) ?? label(p.SRC_IP) ?? 'unknown client';
-    return { direction: 'outbound', lanSide, lanId: lan?.id ?? lanSide, remote: label(p.DST_IP) };
-  }
-  if (e.key === 'TRAFFIC_BLOCKED') {
-    // By rule, then by the LAN address it blocked, so one rule over many hosts
-    // reads apart. A private DST is the LAN side (inbound, or LAN to LAN);
-    // else a private SRC is, and the block stopped it going out.
-    const trigger = p.TRIGGER?.name ?? 'firewall';
-    const dst = p.DST_IP?.id;
-    const src = p.SRC_IP?.id;
-    const outbound = !(dst && isPrivate(dst)) && src !== undefined && isPrivate(src);
-    const [ip, client, remote] = outbound
-      ? [src, label(p.SRC_CLIENT), label(p.DST_IP)]
-      : [dst, label(p.DST_CLIENT), label(p.SRC_IP)];
-    const target =
-      client && ip ? `${client} (${ip})` : (client ?? (ip ? lanAddress(ip, clients) : undefined));
-    const lanSide = !target
-      ? trigger
-      : outbound
-        ? `${trigger}, outbound from ${target}`
-        : `${trigger} -> ${target}`;
-    return {
-      direction: 'blocked',
-      lanSide,
-      lanId: `${p.TRIGGER?.id ?? trigger}\u0000${outbound ? 'out' : 'in'}\u0000${ip ?? ''}`,
-      remote,
-    };
-  }
+  if (e.key.endsWith('_KNOWN_DESTINATION_CLIENT')) return classifyInbound(p);
+  if (e.key.endsWith('_KNOWN_SOURCE_CLIENT')) return classifyOutbound(p);
+  if (e.key === 'TRAFFIC_BLOCKED') return classifyBlocked(p, clients);
   return {
     direction: 'other',
     lanSide: e.key,
@@ -186,6 +200,78 @@ function forwardsFor(acc: Acc, forwards: PortForward[], clients: KnownClient[]) 
   return matched.length ? matched : undefined;
 }
 
+type RemotesOverall = Map<string, { count: number; lanSides: Set<string> }>;
+
+function newAcc(c: Classified, e: SyslogEntry): Acc {
+  return {
+    c,
+    count: 0,
+    bySeverity: {},
+    max: e.severity,
+    first: e.timestamp,
+    last: e.timestamp,
+    remotes: new Map(),
+    keys: new Set(),
+  };
+}
+
+function addEntry(acc: Acc, e: SyslogEntry) {
+  acc.count++;
+  acc.bySeverity[e.severity] = (acc.bySeverity[e.severity] ?? 0) + 1;
+  if (severityRank(e.severity) > severityRank(acc.max)) acc.max = e.severity;
+  acc.first = Math.min(acc.first, e.timestamp);
+  acc.last = Math.max(acc.last, e.timestamp);
+  acc.keys.add(e.key);
+}
+
+function addRemote(acc: Acc, remotesOverall: RemotesOverall, remote: string, lanSide: string) {
+  acc.remotes.set(remote, (acc.remotes.get(remote) ?? 0) + 1);
+  const overall = remotesOverall.get(remote) ?? { count: 0, lanSides: new Set<string>() };
+  overall.count++;
+  overall.lanSides.add(lanSide);
+  remotesOverall.set(remote, overall);
+}
+
+function rankGroups(groups: Map<string, Acc>): Acc[] {
+  return [...groups.values()].sort(
+    (a, b) =>
+      severityRank(b.max) - severityRank(a.max) ||
+      b.count - a.count ||
+      byText(a.c.lanSide, b.c.lanSide) ||
+      byText(a.c.direction, b.c.direction),
+  );
+}
+
+function rangeOf(opts: ThreatOptions): ThreatSummary['range'] {
+  const range: ThreatSummary['range'] = {
+    from: new Date(opts.range.from).toISOString(),
+    to: new Date(opts.range.to).toISOString(),
+    complete: opts.truncatedAt === undefined,
+  };
+  if (opts.truncatedAt !== undefined) {
+    range.truncatedAt = new Date(opts.truncatedAt).toISOString();
+    range.note = coverageNote(opts.truncatedAt);
+  }
+  return range;
+}
+
+function groupOf(acc: Acc, forwards: PortForward[], clients: KnownClient[]): ThreatGroup {
+  const portForwards = forwardsFor(acc, forwards, clients);
+  return {
+    direction: acc.c.direction,
+    lanSide: acc.c.lanSide,
+    count: acc.count,
+    bySeverity: acc.bySeverity,
+    maxSeverity: acc.max,
+    firstSeen: new Date(acc.first).toISOString(),
+    lastSeen: new Date(acc.last).toISOString(),
+    distinctRemotes: acc.remotes.size,
+    topRemotes: topOf(acc.remotes, TOP_REMOTES),
+    ...(portForwards ? { portForwards } : {}),
+    keys: [...acc.keys].sort(),
+  };
+}
+
 /**
  * Groups SECURITY log entries by (direction, LAN side) and ranks the groups
  * by worst severity, then count. Nothing is dropped: groups past `maxGroups`
@@ -198,7 +284,7 @@ export function summariseThreats(
   opts: ThreatOptions,
 ): ThreatSummary {
   const groups = new Map<string, Acc>();
-  const remotesOverall = new Map<string, { count: number; lanSides: Set<string> }>();
+  const remotesOverall: RemotesOverall = new Map();
   let total = 0;
 
   for (const e of entries) {
@@ -208,72 +294,20 @@ export function summariseThreats(
     const id = `${c.direction}\u0000${c.lanId}`;
     let acc = groups.get(id);
     if (!acc) {
-      acc = {
-        c,
-        count: 0,
-        bySeverity: {},
-        max: e.severity,
-        first: e.timestamp,
-        last: e.timestamp,
-        remotes: new Map(),
-        keys: new Set(),
-      };
+      acc = newAcc(c, e);
       groups.set(id, acc);
     }
-    acc.count++;
-    acc.bySeverity[e.severity] = (acc.bySeverity[e.severity] ?? 0) + 1;
-    if (severityRank(e.severity) > severityRank(acc.max)) acc.max = e.severity;
-    acc.first = Math.min(acc.first, e.timestamp);
-    acc.last = Math.max(acc.last, e.timestamp);
-    acc.keys.add(e.key);
-    if (c.remote) {
-      acc.remotes.set(c.remote, (acc.remotes.get(c.remote) ?? 0) + 1);
-      const overall = remotesOverall.get(c.remote) ?? { count: 0, lanSides: new Set<string>() };
-      overall.count++;
-      overall.lanSides.add(c.lanSide);
-      remotesOverall.set(c.remote, overall);
-    }
+    addEntry(acc, e);
+    if (c.remote) addRemote(acc, remotesOverall, c.remote, c.lanSide);
   }
 
-  const ranked = [...groups.values()].sort(
-    (a, b) =>
-      severityRank(b.max) - severityRank(a.max) ||
-      b.count - a.count ||
-      byText(a.c.lanSide, b.c.lanSide) ||
-      byText(a.c.direction, b.c.direction),
-  );
-  const shown = ranked.slice(0, opts.maxGroups);
+  const ranked = rankGroups(groups);
   const rest = ranked.slice(opts.maxGroups);
 
   return {
-    range: {
-      from: new Date(opts.range.from).toISOString(),
-      to: new Date(opts.range.to).toISOString(),
-      complete: opts.truncatedAt === undefined,
-      ...(opts.truncatedAt === undefined
-        ? {}
-        : {
-            truncatedAt: new Date(opts.truncatedAt).toISOString(),
-            note: coverageNote(opts.truncatedAt),
-          }),
-    },
+    range: rangeOf(opts),
     totalEvents: total,
-    groups: shown.map((acc) => {
-      const portForwards = forwardsFor(acc, forwards, clients);
-      return {
-        direction: acc.c.direction,
-        lanSide: acc.c.lanSide,
-        count: acc.count,
-        bySeverity: acc.bySeverity,
-        maxSeverity: acc.max,
-        firstSeen: new Date(acc.first).toISOString(),
-        lastSeen: new Date(acc.last).toISOString(),
-        distinctRemotes: acc.remotes.size,
-        topRemotes: topOf(acc.remotes, TOP_REMOTES),
-        ...(portForwards ? { portForwards } : {}),
-        keys: [...acc.keys].sort(),
-      };
-    }),
+    groups: ranked.slice(0, opts.maxGroups).map((acc) => groupOf(acc, forwards, clients)),
     ...(rest.length
       ? { tail: { groups: rest.length, events: rest.reduce((n, g) => n + g.count, 0) } }
       : {}),

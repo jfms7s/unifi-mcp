@@ -122,7 +122,8 @@ const VALUE_FIELD: Record<string, keyof DnsPolicy> = {
 export function dnsRecord(d: Partial<DnsPolicy> & { type?: string }): string {
   const field = VALUE_FIELD[d.type ?? ''];
   const value = field === undefined ? undefined : d[field];
-  return `${d.type ?? '?'} ${d.domain ?? '?'}${value === undefined ? '' : ` → ${String(value)}`}`;
+  const suffix = value === undefined ? '' : ` → ${String(value)}`;
+  return `${d.type ?? '?'} ${d.domain ?? '?'}${suffix}`;
 }
 
 /** The fields that tell two policies apart, beyond their zone pair. */
@@ -137,19 +138,20 @@ type Groupable = PolicyLike & {
 
 /** Everything that makes two policies the same rule, except the zone pair they sit in. */
 function signature(p: Groupable): string {
+  // `undefined` in an array serialises as null, the same as an explicit null.
   return JSON.stringify([
     p.name,
-    p.description ?? null,
+    p.description,
     p.enabled,
-    p.loggingEnabled ?? null,
-    p.ipsecFilter ?? null,
-    p.schedule ?? null,
+    p.loggingEnabled,
+    p.ipsecFilter,
+    p.schedule,
     p.action?.type,
-    p.action?.allowReturnTraffic ?? null,
-    p.source?.trafficFilter ?? null,
-    p.destination?.trafficFilter ?? null,
-    p.ipProtocolScope ?? null,
-    p.connectionStateFilter ?? null,
+    p.action?.allowReturnTraffic,
+    p.source?.trafficFilter,
+    p.destination?.trafficFilter,
+    p.ipProtocolScope,
+    p.connectionStateFilter,
     p.metadata?.origin,
   ]);
 }
