@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupPolicies } from '../../src/unifi/firewall-view.js';
+import { dnsRecord, groupPolicies } from '../../src/unifi/firewall-view.js';
 
 const base = {
   name: 'p',
@@ -25,5 +25,27 @@ describe('groupPolicies collapses only truly identical rules (M7)', () => {
     ['loggingEnabled', { loggingEnabled: true }],
   ])('a different %s keeps them apart', (_, change) => {
     expect(groupPolicies([base, { ...base, source: { zoneId: 'c' }, ...change }])).toHaveLength(2);
+  });
+});
+
+describe('dnsRecord', () => {
+  it.each([
+    [
+      { type: 'A_RECORD', domain: 'nas.home.arpa', ipv4Address: '192.0.2.3' },
+      'A_RECORD nas.home.arpa → 192.0.2.3',
+    ],
+    [
+      { type: 'CNAME_RECORD', domain: 'a.home.arpa', targetDomain: 'b.home.arpa' },
+      'CNAME_RECORD a.home.arpa → b.home.arpa',
+    ],
+    [
+      { type: 'FORWARD_DOMAIN', domain: 'x.test', ipAddress: '192.0.2.9' },
+      'FORWARD_DOMAIN x.test → 192.0.2.9',
+    ],
+    [{ type: 'A_RECORD', domain: 'nas.home.arpa' }, 'A_RECORD nas.home.arpa'],
+    [{ type: 'UNKNOWN', domain: 'x.test' }, 'UNKNOWN x.test'],
+    [{}, '? ?'],
+  ])('%j', (d, text) => {
+    expect(dnsRecord(d)).toBe(text);
   });
 });

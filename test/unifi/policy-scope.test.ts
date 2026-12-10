@@ -307,3 +307,61 @@ describe('what it cannot place leans to confirm', () => {
     ).toBeUndefined();
   });
 });
+
+describe('the text of what it cannot place', () => {
+  const unplaced = (source: unknown, c = ctx()) =>
+    policyTarget([{ source, destination: { zoneId: EXTERNAL } }], c).unplaced;
+
+  it('names each cause exactly', () => {
+    expect(unplaced({})).toEqual(["the policy's source, which names no zone,"]);
+    expect(unplaced({ zoneId: 'nope' })).toEqual([
+      "the policy's source zone nope, which the console does not have,",
+    ]);
+    expect(unplaced({ zoneId: INTERNAL, trafficFilter: nets('bogus') })).toEqual([
+      "the policy's source network bogus, which the console does not have,",
+    ]);
+    expect(unplaced({ zoneId: EXTERNAL, trafficFilter: viaList('gone') })).toEqual([
+      "the policy's source traffic matching list gone, which unifi-mcp can't find,",
+    ]);
+    expect(
+      unplaced(
+        { zoneId: EXTERNAL, trafficFilter: viaList('v6') },
+        ctx([list('v6', [], 'IPV6_ADDRESSES')]),
+      ),
+    ).toEqual([`the policy's source traffic matching list "list v6" (IPV6_ADDRESSES),`]);
+    expect(
+      unplaced({
+        zoneId: EXTERNAL,
+        trafficFilter: {
+          type: 'IP_ADDRESS',
+          ipAddressFilter: { type: 'TRAFFIC_MATCHING_LIST', matchOpposite: false },
+        },
+      }),
+    ).toEqual([
+      "the policy's source traffic matching list (none named), which unifi-mcp can't find,",
+    ]);
+    expect(
+      unplaced({
+        zoneId: EXTERNAL,
+        trafficFilter: {
+          type: 'IP_ADDRESS',
+          ipAddressFilter: { type: 'IP_ADDRESSES', items: [{ type: 'WILDCARD' }] },
+        },
+      }),
+    ).toEqual(['the policy\'s source match {"type":"WILDCARD"}']);
+  });
+
+  it('keeps known networks and unplaces the rest of a mixed NETWORK filter', () => {
+    const t = policyTarget(
+      [
+        {
+          source: { zoneId: INTERNAL, trafficFilter: nets(IOT, 'bogus') },
+          destination: { zoneId: EXTERNAL },
+        },
+      ],
+      ctx(),
+    );
+    expect(t.sourceNetworkIds).toEqual([IOT]);
+    expect(t.unplaced).toHaveLength(1);
+  });
+});
