@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { loadClients } from './clients.js';
+import { loadClients, type ClientRecord } from './clients.js';
 import { parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
 import type { ReportInterval, ReportScope } from './legacy.js';
 import { ambiguous, findClient, findDevice } from './lookup.js';
@@ -130,8 +130,288 @@ function tally(rows: DpiRow[]) {
 const topByBytes = (map: Map<number, Count>) =>
   [...map.entries()].sort(([, a], [, b]) => b.rx + b.tx - (a.rx + a.tx)).slice(0, TOP_N);
 
+type Site = Awaited<ReturnType<ReadDeps['sites']['resolve']>>;
+type AmbiguousReply = ReturnType<typeof ambiguous>;
+type Target = { name: string; mac: string };
+/** Either the lookup is settled (maybe with a target and a note) or the caller gets the candidates back. */
+type Resolution = { target?: Target; note?: string } | { reply: AmbiguousReply };
+
+interface ReportArgs {
+  scope: Scope;
+  device?: string;
+  client?: string;
+}
+
+function checkReportArgs({ scope, device, client }: ReportArgs): void {
+  if (device !== undefined && scope !== 'ap' && scope !== 'gateway') {
+    throw new Error(`device is only for scope ap or gateway, not ${scope}`);
+  }
+  if (client !== undefined && scope !== 'client') {
+    throw new Error(`client is only for scope client, not ${scope}`);
+  }
+}
+
+const names = (items: Array<{ name: string }>) => items.map((i) => i.name);
+
+/** Refuses a device that is the wrong kind for the scope, naming the ones that fit. */
+function checkDeviceKind(
+  scope: Scope,
+  found: OfficialDevice,
+  devices: OfficialDevice[],
+  gateways: OfficialDevice[],
+): void {
+  if (scope === 'gateway' && !gateways.includes(found)) {
+    throw new Error(
+      `${found.name} is not a gateway; the gateways are: ${names(gateways).join(', ') || 'none'}`,
+    );
+  }
+  if (scope === 'ap' && !isAccessPoint(found)) {
+    const aps = names(devices.filter(isAccessPoint));
+    throw new Error(
+      `${found.name} is not an access point; the access points are: ${aps.join(', ') || 'none'}`,
+    );
+  }
+}
+
+async function resolveDeviceTarget(
+  deps: ReadDeps,
+  site: Site,
+  scope: Scope,
+  device: string | undefined,
+): Promise<Resolution> {
+  if (scope === 'ap' && device === undefined) throw new Error('scope ap needs a device');
+  const devices = await deps.official.listDevices(site.id);
+  const gateways = devices.filter((d) => isGatewayModel(d.model));
+  if (device === undefined) {
+    if (scope === 'gateway' && gateways.length > 1) {
+      // Several gateways report side by side; mixing their series would be meaningless.
+      throw new Error(
+        `This site has ${gateways.length} gateways; pick one with device: ${names(gateways).join(', ')}`,
+      );
+    }
+    return {};
+  }
+  const match = findDevice(devices, device);
+  if ('none' in match) throw new Error(`No device matches "${device}"`);
+  if ('ambiguous' in match) {
+    return {
+      reply: ambiguous(device, match.ambiguous, (d) => ({
+        id: d.id,
+        name: d.name,
+        model: d.model,
+      })),
+    };
+  }
+  checkDeviceKind(scope, match.found, devices, gateways);
+  return { target: { name: match.found.name, mac: match.found.macAddress } };
+}
+
+type ClientLookup = { client: ClientRecord; note?: string } | { reply: AmbiguousReply };
+
+/** The one client a query names, or the candidates when it names several. */
+async function lookupClient(deps: ReadDeps, site: Site, query: string): Promise<ClientLookup> {
+  const loaded = await loadClients(deps, site);
+  const match = findClient(loaded.records, query);
+  if ('none' in match) throw new Error(`No client matches "${query}"`);
+  if ('ambiguous' in match) {
+    return {
+      reply: ambiguous(query, match.ambiguous, (c) => ({ id: c.id, name: c.name, ip: c.ip })),
+    };
+  }
+  return { client: match.found, note: loaded.note };
+}
+
+async function resolveClientTarget(
+  deps: ReadDeps,
+  site: Site,
+  query: string | undefined,
+): Promise<Resolution> {
+  if (query === undefined) throw new Error('scope client needs a client');
+  const looked = await lookupClient(deps, site, query);
+  if ('reply' in looked) return looked;
+  return { target: { name: looked.client.name, mac: looked.client.mac }, note: looked.note };
+}
+
+function resolveTarget(
+  deps: ReadDeps,
+  site: Site,
+  args: ReportArgs,
+): Promise<Resolution> | Resolution {
+  if (args.scope === 'ap' || args.scope === 'gateway') {
+    return resolveDeviceTarget(deps, site, args.scope, args.device);
+  }
+  if (args.scope === 'client') return resolveClientTarget(deps, site, args.client);
+  return {};
+}
+
+/** The report rows of the range, for the target's MAC when there is one, oldest first. */
+function rowsFor(
+  rows: ReportRow[],
+  range: { from: number; to: number },
+  target: Target | undefined,
+): ReportRow[] {
+  const mac = target?.mac.toLowerCase();
+  return rows
+    .filter((r) => r.time >= range.from && r.time <= range.to)
+    .filter((r) => mac === undefined || String(r.oid ?? '').toLowerCase() === mac)
+    .sort((x, y) => x.time - y.time);
+}
+
+async function trafficReport(
+  deps: ReadDeps,
+  now: () => number,
+  a: {
+    scope: string;
+    device?: string;
+    client?: string;
+    interval?: string;
+    since?: string;
+    until?: string;
+    site?: string;
+  },
+) {
+  const scope = a.scope as Scope;
+  const site = await deps.sites.resolve(a.site);
+  const range = parseRange(a.since, a.until, '24h', now());
+  checkReportArgs({ scope, device: a.device, client: a.client });
+  const resolved = await resolveTarget(deps, site, { scope, device: a.device, client: a.client });
+  if ('reply' in resolved) return resolved.reply;
+
+  const chosen = (a.interval as ReportInterval | undefined) ?? pickInterval(range.to - range.from);
+  const cfg = SCOPES[scope];
+  const rows = await deps.legacy.report(
+    site.ref,
+    chosen,
+    cfg.legacy,
+    { start: range.from, end: range.to },
+    [...cfg.attrs],
+  );
+  const mine = rowsFor(rows, range, resolved.target);
+  const points = downsample(
+    mine.map((r) => toPoint(scope, r)),
+    MAX_REPORT_POINTS,
+  );
+  return compact({
+    site: site.name,
+    scope,
+    target: resolved.target && { name: resolved.target.name },
+    interval: chosen,
+    range: { from: iso(range.from), to: iso(range.to) },
+    downsampled: points.length < mine.length ? { from: mine.length, to: points.length } : undefined,
+    points: points.map(({ time, ...rest }) => ({ time: iso(time), ...rest })),
+    note: resolved.note,
+  });
+}
+
+type Catalogue = Map<number, string>;
+type Names = { names: Array<{ id: number; name: string }> | undefined };
+
+/** A catalogue that failed to load is `undefined` rather than an error: ids then show raw. */
+const settle = (p: Promise<Array<{ id: number; name: string }>>): Promise<Names> =>
+  p.then(
+    (n) => ({ names: n }),
+    () => ({ names: undefined }),
+  );
+
+const toCatalogue = (n: Names): Catalogue => new Map((n.names ?? []).map((e) => [e.id, e.name]));
+
+const bytesOf = (c: Count) => c.rx + c.tx;
+
+/** The id may be the catalogue id or carry the category in its high 16 bits; try it raw, then decoded. */
+function catalogueIdOf(appName: Catalogue, raw: number): number | undefined {
+  if (appName.has(raw)) return raw;
+  return appName.has(raw & 0xffff) ? raw & 0xffff : undefined;
+}
+
+/** Merges raw DPI app ids that name the same catalogue entry; the biggest ten, biggest first. */
+function topApplications(apps: Map<number, Count>, appName: Catalogue) {
+  const resolved = new Map<string, Count & { name: string }>();
+  for (const [raw, c] of apps) {
+    const catalogueId = catalogueIdOf(appName, raw);
+    const key = catalogueId === undefined ? `raw:${raw}` : `id:${catalogueId}`;
+    const have = resolved.get(key);
+    resolved.set(key, {
+      name: catalogueId === undefined ? `app ${raw}` : (appName.get(catalogueId) as string),
+      rx: (have?.rx ?? 0) + c.rx,
+      tx: (have?.tx ?? 0) + c.tx,
+      cat: have?.cat ?? c.cat,
+    });
+  }
+  return [...resolved.values()].sort((x, y) => bytesOf(y) - bytesOf(x)).slice(0, TOP_N);
+}
+
+function dpiNote(rows: DpiRow[], catalogueRead: boolean, clientNote: string | undefined) {
+  const noData = rows.every((r) => !r.by_app?.length && !r.by_cat?.length);
+  return (
+    [
+      noData
+        ? 'The console returned no DPI data (DPI may be off, or nothing has been classified yet)'
+        : undefined,
+      catalogueRead
+        ? undefined
+        : 'The DPI catalogue could not be read, so unnamed ids show as app <id> or category <id>',
+      clientNote,
+    ]
+      .filter(Boolean)
+      .join('; ') || undefined
+  );
+}
+
+type DpiScope = { rows: DpiRow[]; target?: string; note?: string } | { reply: AmbiguousReply };
+
+/** The DPI rows for the whole site, or for the one client the query names. */
+async function loadDpiRows(
+  deps: ReadDeps,
+  site: Site,
+  query: string | undefined,
+): Promise<DpiScope> {
+  if (query === undefined) return { rows: await deps.legacy.siteDpi(site.ref) };
+  const looked = await lookupClient(deps, site, query);
+  if ('reply' in looked) return looked;
+  const { client } = looked;
+  const mac = client.mac.toLowerCase();
+  const rows = (await deps.legacy.stationDpi(site.ref, [client.mac])).filter(
+    (r) => r.mac?.toLowerCase() === mac,
+  );
+  return { rows, target: client.name, note: looked.note };
+}
+
+async function topApps(deps: ReadDeps, a: { client?: string; site?: string }) {
+  const site = await deps.sites.resolve(a.site);
+  const dpi = await loadDpiRows(deps, site, a.client);
+  if ('reply' in dpi) return dpi.reply;
+  const { apps, cats } = tally(dpi.rows);
+  const [appNames, catNames] = await Promise.all([
+    settle(deps.official.listDpiApps()),
+    settle(deps.official.listDpiCategories()),
+  ]);
+  const catName = toCatalogue(catNames);
+  const catalogueRead = appNames.names !== undefined && catNames.names !== undefined;
+  return compact({
+    site: site.name,
+    scope: dpi.target === undefined ? 'site' : 'client',
+    client: dpi.target,
+    apps: topApplications(apps, toCatalogue(appNames)).map((c) =>
+      compact({
+        name: c.name,
+        category: c.cat === undefined ? undefined : (catName.get(c.cat) ?? `category ${c.cat}`),
+        bytes: bytesOf(c),
+        rxBytes: c.rx,
+        txBytes: c.tx,
+      }),
+    ),
+    categories: topByBytes(cats).map(([id, c]) => ({
+      name: catName.get(id) ?? `category ${id}`,
+      bytes: bytesOf(c),
+      rxBytes: c.rx,
+      txBytes: c.tx,
+    })),
+    note: dpiNote(dpi.rows, catalogueRead, dpi.note),
+  });
+}
+
 export function createMetricsTools(deps: ReadDeps): ToolDefinition[] {
-  const { official, legacy, sites, sitemanager } = deps;
+  const { sitemanager } = deps;
   const now = deps.now ?? Date.now;
 
   const tools: ToolDefinition[] = [
@@ -164,102 +444,7 @@ export function createMetricsTools(deps: ReadDeps): ToolDefinition[] {
         site: siteInput,
       },
       annotations: READ,
-      handler: async (a) => {
-        const scope = a.scope as Scope;
-        const interval = a.interval as ReportInterval | undefined;
-        const site = await sites.resolve(a.site);
-        const range = parseRange(a.since, a.until, '24h', now());
-
-        let target: { name: string; mac: string } | undefined;
-        let clientNote: string | undefined;
-        if (a.device !== undefined && scope !== 'ap' && scope !== 'gateway') {
-          throw new Error(`device is only for scope ap or gateway, not ${scope}`);
-        }
-        if (a.client !== undefined && scope !== 'client') {
-          throw new Error(`client is only for scope client, not ${scope}`);
-        }
-        if (scope === 'ap' || scope === 'gateway') {
-          if (scope === 'ap' && a.device === undefined) throw new Error('scope ap needs a device');
-          const devices = await official.listDevices(site.id);
-          const gateways = devices.filter((d) => isGatewayModel(d.model));
-          if (scope === 'gateway' && a.device === undefined && gateways.length > 1) {
-            // Several gateways report side by side; mixing their series would be meaningless.
-            throw new Error(
-              `This site has ${gateways.length} gateways; pick one with device: ${gateways.map((g) => g.name).join(', ')}`,
-            );
-          }
-          if (a.device !== undefined) {
-            const match = findDevice(devices, a.device);
-            if ('none' in match) throw new Error(`No device matches "${a.device}"`);
-            if ('ambiguous' in match) {
-              return ambiguous(a.device, match.ambiguous, (d) => ({
-                id: d.id,
-                name: d.name,
-                model: d.model,
-              }));
-            }
-            if (scope === 'gateway' && !gateways.includes(match.found)) {
-              throw new Error(
-                `${match.found.name} is not a gateway; the gateways are: ${gateways.map((g) => g.name).join(', ') || 'none'}`,
-              );
-            }
-            if (scope === 'ap' && !isAccessPoint(match.found)) {
-              const aps = devices.filter(isAccessPoint).map((d) => d.name);
-              throw new Error(
-                `${match.found.name} is not an access point; the access points are: ${aps.join(', ') || 'none'}`,
-              );
-            }
-            target = { name: match.found.name, mac: match.found.macAddress };
-          }
-        } else if (scope === 'client') {
-          if (a.client === undefined) throw new Error('scope client needs a client');
-          const loaded = await loadClients(deps, site);
-          clientNote = loaded.note;
-          const match = findClient(loaded.records, a.client);
-          if ('none' in match) throw new Error(`No client matches "${a.client}"`);
-          if ('ambiguous' in match) {
-            return ambiguous(a.client, match.ambiguous, (c) => ({
-              id: c.id,
-              name: c.name,
-              ip: c.ip,
-            }));
-          }
-          target = { name: match.found.name, mac: match.found.mac };
-        }
-
-        const chosen = interval ?? pickInterval(range.to - range.from);
-        const cfg = SCOPES[scope];
-        const rows = await legacy.report(
-          site.ref,
-          chosen,
-          cfg.legacy,
-          { start: range.from, end: range.to },
-          [...cfg.attrs],
-        );
-        const mine = rows
-          .filter((r) => r.time >= range.from && r.time <= range.to)
-          .filter(
-            (r) =>
-              target === undefined ||
-              String(r.oid ?? '').toLowerCase() === target.mac.toLowerCase(),
-          )
-          .sort((x, y) => x.time - y.time);
-        const points = downsample(
-          mine.map((r) => toPoint(scope, r)),
-          MAX_REPORT_POINTS,
-        );
-        return compact({
-          site: site.name,
-          scope,
-          target: target && { name: target.name },
-          interval: chosen,
-          range: { from: iso(range.from), to: iso(range.to) },
-          downsampled:
-            points.length < mine.length ? { from: mine.length, to: points.length } : undefined,
-          points: points.map(({ time, ...rest }) => ({ time: iso(time), ...rest })),
-          note: clientNote,
-        });
-      },
+      handler: (a) => trafficReport(deps, now, a),
     }),
 
     defineTool({
@@ -275,97 +460,7 @@ export function createMetricsTools(deps: ReadDeps): ToolDefinition[] {
         site: siteInput,
       },
       annotations: READ,
-      handler: async (a) => {
-        const site = await sites.resolve(a.site);
-        let rows: DpiRow[];
-        let target: string | undefined;
-        let clientNote: string | undefined;
-        if (a.client === undefined) {
-          rows = await legacy.siteDpi(site.ref);
-        } else {
-          const loaded = await loadClients(deps, site);
-          clientNote = loaded.note;
-          const match = findClient(loaded.records, a.client);
-          if ('none' in match) throw new Error(`No client matches "${a.client}"`);
-          if ('ambiguous' in match) {
-            return ambiguous(a.client, match.ambiguous, (c) => ({
-              id: c.id,
-              name: c.name,
-              ip: c.ip,
-            }));
-          }
-          const mac = match.found.mac.toLowerCase();
-          target = match.found.name;
-          rows = (await legacy.stationDpi(site.ref, [match.found.mac])).filter(
-            (r) => r.mac?.toLowerCase() === mac,
-          );
-        }
-        const { apps, cats } = tally(rows);
-        const [appNames, catNames] = await Promise.all([
-          official.listDpiApps().then(
-            (n) => ({ names: n }),
-            () => ({ names: undefined }),
-          ),
-          official.listDpiCategories().then(
-            (n) => ({ names: n }),
-            () => ({ names: undefined }),
-          ),
-        ]);
-        const appName = new Map((appNames.names ?? []).map((n) => [n.id, n.name]));
-        const catName = new Map((catNames.names ?? []).map((n) => [n.id, n.name]));
-        const bytes = (c: Count) => c.rx + c.tx;
-        // The id may be the catalogue id or carry the category in its high 16 bits; try it raw, then decoded.
-        const resolved = new Map<string, Count & { name: string }>();
-        for (const [raw, c] of apps) {
-          const catalogueId = appName.has(raw)
-            ? raw
-            : appName.has(raw & 0xffff)
-              ? raw & 0xffff
-              : undefined;
-          const key = catalogueId === undefined ? `raw:${raw}` : `id:${catalogueId}`;
-          const have = resolved.get(key);
-          resolved.set(key, {
-            name: catalogueId === undefined ? `app ${raw}` : (appName.get(catalogueId) as string),
-            rx: (have?.rx ?? 0) + c.rx,
-            tx: (have?.tx ?? 0) + c.tx,
-            cat: have?.cat ?? c.cat,
-          });
-        }
-        const topApps = [...resolved.values()].sort((x, y) => bytes(y) - bytes(x)).slice(0, TOP_N);
-        return compact({
-          site: site.name,
-          scope: target === undefined ? 'site' : 'client',
-          client: target,
-          apps: topApps.map((c) =>
-            compact({
-              name: c.name,
-              category:
-                c.cat === undefined ? undefined : (catName.get(c.cat) ?? `category ${c.cat}`),
-              bytes: bytes(c),
-              rxBytes: c.rx,
-              txBytes: c.tx,
-            }),
-          ),
-          categories: topByBytes(cats).map(([id, c]) => ({
-            name: catName.get(id) ?? `category ${id}`,
-            bytes: bytes(c),
-            rxBytes: c.rx,
-            txBytes: c.tx,
-          })),
-          note:
-            [
-              rows.every((r) => !r.by_app?.length && !r.by_cat?.length)
-                ? 'The console returned no DPI data (DPI may be off, or nothing has been classified yet)'
-                : undefined,
-              appNames.names === undefined || catNames.names === undefined
-                ? 'The DPI catalogue could not be read, so unnamed ids show as app <id> or category <id>'
-                : undefined,
-              clientNote,
-            ]
-              .filter(Boolean)
-              .join('; ') || undefined,
-        });
-      },
+      handler: (a) => topApps(deps, a),
     }),
   ];
 
