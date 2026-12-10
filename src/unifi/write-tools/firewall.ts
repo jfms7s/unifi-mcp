@@ -113,6 +113,74 @@ function createBody(
   });
 }
 
+/** The fields an update may change, as the tool receives them. */
+interface PolicyUpdate {
+  name?: string;
+  description?: string;
+  enabled?: boolean;
+  action?: string;
+  allowReturnTraffic?: boolean;
+  source?: z.infer<typeof sidePatch>;
+  destination?: z.infer<typeof sidePatch>;
+  ipVersion?: string;
+  protocolFilter?: Plain | null;
+  connectionStateFilter?: string[];
+  ipsecFilter?: string;
+  loggingEnabled?: boolean;
+  schedule?: Plain | null;
+}
+
+/** allowReturnTraffic only means something on an ALLOW policy, as it is or as the update makes it. */
+function assertReturnTrafficFits(a: PolicyUpdate, currentAction: Plain): void {
+  const nextAction = a.action ?? (currentAction.type as string | undefined);
+  if (nextAction !== 'ALLOW' && a.allowReturnTraffic !== undefined) {
+    throw new Error(RETURN_TRAFFIC_ALLOW_ONLY);
+  }
+}
+
+/** The action part of an update's patch: a new action, a flipped allowReturnTraffic, or nothing. */
+function actionPatch(a: PolicyUpdate, currentAction: Plain): Plain | undefined {
+  if (a.action !== undefined) {
+    const kept = currentAction.allowReturnTraffic as boolean | undefined;
+    return actionOf(a.action, a.allowReturnTraffic ?? kept);
+  }
+  return a.allowReturnTraffic === undefined
+    ? undefined
+    : { allowReturnTraffic: a.allowReturnTraffic };
+}
+
+/** One side of an update's patch: the zone by name or id, and the filter as given (null removes it). */
+function sidePatchOf(s: z.infer<typeof sidePatch> | undefined, state: FirewallState) {
+  if (s === undefined) return undefined;
+  return compact({
+    zoneId: s.zone === undefined ? undefined : findZone(state.zones, s.zone).id,
+    trafficFilter: s.trafficFilter,
+  });
+}
+
+/** The IP version and protocol filter of an update, as an `ipProtocolScope` patch. */
+function protocolScopePatch(a: PolicyUpdate): Plain | undefined {
+  if (a.ipVersion === undefined && a.protocolFilter === undefined) return undefined;
+  return compact({ ipVersion: a.ipVersion, protocolFilter: a.protocolFilter });
+}
+
+/** The tool input as a partial official policy, for `mergeUpdate` to lay over the current one. */
+function updatePatch(a: PolicyUpdate, currentAction: Plain, state: FirewallState): Plain {
+  return compact({
+    name: a.name,
+    description: a.description,
+    enabled: a.enabled,
+    action: actionPatch(a, currentAction),
+    source: sidePatchOf(a.source, state),
+    destination: sidePatchOf(a.destination, state),
+    ipProtocolScope: protocolScopePatch(a),
+    connectionStateFilter: a.connectionStateFilter,
+    ipsecFilter: a.ipsecFilter,
+    loggingEnabled: a.loggingEnabled,
+    schedule: a.schedule,
+  }) as Plain;
+}
+
 const asPolicy = (body: Plain) => body as unknown as FirewallPolicy;
 
 export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
@@ -178,42 +246,9 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
         const p = findPolicy(state, policy);
         if ('ambiguous' in p) return p;
         const current = await deps.official.getFirewallObject(site.id, 'policy', p.id);
-        const side = (s: z.infer<typeof sidePatch> | undefined) =>
-          s === undefined
-            ? undefined
-            : compact({
-                zoneId: s.zone === undefined ? undefined : findZone(state.zones, s.zone).id,
-                trafficFilter: s.trafficFilter,
-              });
         const currentAction = (current.action ?? {}) as Plain;
-        const nextAction = a.action ?? (currentAction.type as string | undefined);
-        if (nextAction !== 'ALLOW' && a.allowReturnTraffic !== undefined) {
-          throw new Error(RETURN_TRAFFIC_ALLOW_ONLY);
-        }
-        const patch = compact({
-          name: a.name,
-          description: a.description,
-          enabled: a.enabled,
-          action:
-            a.action !== undefined
-              ? actionOf(
-                  a.action,
-                  a.allowReturnTraffic ?? (currentAction.allowReturnTraffic as boolean | undefined),
-                )
-              : a.allowReturnTraffic === undefined
-                ? undefined
-                : { allowReturnTraffic: a.allowReturnTraffic },
-          source: side(a.source),
-          destination: side(a.destination),
-          ipProtocolScope:
-            a.ipVersion === undefined && a.protocolFilter === undefined
-              ? undefined
-              : compact({ ipVersion: a.ipVersion, protocolFilter: a.protocolFilter }),
-          connectionStateFilter: a.connectionStateFilter,
-          ipsecFilter: a.ipsecFilter,
-          loggingEnabled: a.loggingEnabled,
-          schedule: a.schedule,
-        }) as Plain;
+        assertReturnTrafficFits(a, currentAction);
+        const patch = updatePatch(a, currentAction, state);
         const { body, changes } = mergeUpdate(current, patch, POLICY_READ_ONLY);
         const fields = Object.keys(changes);
         if (fields.length === 0) return { unchanged: true, policy: p.name };
