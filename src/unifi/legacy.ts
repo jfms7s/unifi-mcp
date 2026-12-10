@@ -170,22 +170,18 @@ function uplinkOf(
   };
 }
 
+/** The first of `values` that is not empty or missing. */
+function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
+  return values.map(nonEmpty).find((v) => v !== undefined);
+}
+
 function toKnownClient(user: User, station: Station | undefined): KnownClient {
   return {
     id: user._id,
     mac: user.mac,
-    ip:
-      nonEmpty(station?.ip) ??
-      nonEmpty(station?.last_ip) ??
-      nonEmpty(user.last_ip) ??
-      nonEmpty(user.fixed_ip),
-    name:
-      nonEmpty(user.name) ??
-      nonEmpty(user.hostname) ??
-      nonEmpty(station?.name) ??
-      nonEmpty(station?.hostname) ??
-      user.mac,
-    networkId: nonEmpty(station?.network_id) ?? nonEmpty(user.last_connection_network_id),
+    ip: firstNonEmpty(station?.ip, station?.last_ip, user.last_ip, user.fixed_ip),
+    name: firstNonEmpty(user.name, user.hostname, station?.name, station?.hostname) ?? user.mac,
+    networkId: firstNonEmpty(station?.network_id, user.last_connection_network_id),
     blocked: user.blocked ?? false,
     wired: station?.is_wired ?? user.is_wired,
     firstSeen: user.first_seen,

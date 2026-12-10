@@ -215,101 +215,130 @@ function skippedLog(path: string, noun: string, kept: number, skipped: SkippedRe
   return `unifi-mcp: GET ${path} skipped ${skipped.length} of ${kept + skipped.length} ${noun} records that lack fields unifi-mcp reads${which}`;
 }
 
+function changed(path: string, detail: string): UnifiApiError {
+  return new UnifiApiError({ kind: 'endpoint-changed', method: 'GET', path, detail });
+}
+
+async function getParsed<T>(
+  client: UnifiHttpClient,
+  path: string,
+  schema: z.ZodType<T>,
+  query?: QueryParams,
+): Promise<T> {
+  const raw = await client.request('official', 'GET', path, { query });
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw changed(path, 'the response no longer has the fields unifi-mcp reads');
+  return parsed.data;
+}
+
+/** Follows offset/limit until `totalCount` is reached; an empty page also ends it. */
+async function listAll<T extends z.ZodType>(
+  client: UnifiHttpClient,
+  path: string,
+  item: T,
+  filter?: string,
+): Promise<z.infer<T>[]> {
+  const schema = officialPage(item);
+  const all: z.infer<T>[] = [];
+  for (;;) {
+    const query = { offset: all.length, limit: PAGE_SIZE, ...(filter ? { filter } : {}) };
+    const page = await getParsed(client, path, schema, query);
+    all.push(...page.data);
+    if (page.data.length === 0 || all.length >= page.totalCount) return all;
+  }
+}
+
+/** Splits one page into the records the schema accepts and the ones it rejects. */
+function sortPage<T extends z.ZodType>(
+  data: unknown[],
+  item: T,
+  records: z.infer<T>[],
+  skipped: SkippedRecord[],
+): void {
+  for (const raw of data) {
+    const parsed = item.safeParse(raw);
+    if (parsed.success) records.push(parsed.data as z.infer<T>);
+    else skipped.push(skippedRecord(raw));
+  }
+}
+
+/**
+ * Like `listAll`, but each record is checked on its own: one the schema rejects
+ * is skipped instead of failing the whole list, and its id and MAC are kept
+ * when they are strings. A page without the paging envelope, or a non-empty
+ * list (all pages) none of whose records parse, is still endpoint-changed.
+ * Skipped records are logged to stderr once per call, by id only.
+ */
+async function listSkippingBad<T extends z.ZodType>(
+  client: UnifiHttpClient,
+  path: string,
+  item: T,
+  noun: string,
+): Promise<TolerantList<z.infer<T>>> {
+  const records: z.infer<T>[] = [];
+  const skipped: SkippedRecord[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await getParsed(client, path, officialPageEnvelope, { offset, limit: PAGE_SIZE });
+    sortPage(page.data, item, records, skipped);
+    offset += page.data.length;
+    if (page.data.length === 0 || offset >= page.totalCount) break;
+  }
+  if (records.length === 0 && skipped.length > 0)
+    throw changed(path, 'no record has the fields unifi-mcp reads');
+  if (skipped.length > 0) console.error(skippedLog(path, noun, records.length, skipped));
+  return { records, skipped };
+}
+
+async function sendRaw(
+  client: UnifiHttpClient,
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body?: unknown,
+  query?: QueryParams,
+): Promise<unknown> {
+  return client.request('official', method, path, {
+    ...(body === undefined ? {} : { body }),
+    ...(query === undefined ? {} : { query }),
+  });
+}
+
+/** A write whose answer unifi-mcp reads: a missing used field is endpoint-changed. */
+async function sendParsed<T>(
+  client: UnifiHttpClient,
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  schema: z.ZodType<T>,
+  opts: { body?: unknown; query?: QueryParams } = {},
+): Promise<T> {
+  const raw = await sendRaw(client, method, path, opts.body, opts.query);
+  const parsed = schema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    throw new UnifiApiError({
+      kind: 'endpoint-changed',
+      method,
+      path,
+      detail: 'the response no longer has the fields unifi-mcp reads',
+    });
+  }
+  return parsed.data;
+}
+
+const site = (siteId: string, rest: string) => `/v1/sites/${encodeURIComponent(siteId)}${rest}`;
+const device = (siteId: string, deviceId: string, rest = '') =>
+  site(siteId, `/devices/${encodeURIComponent(deviceId)}${rest}`);
+
 export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
-  function changed(path: string, detail: string): UnifiApiError {
-    return new UnifiApiError({ kind: 'endpoint-changed', method: 'GET', path, detail });
-  }
-
-  async function get<T>(path: string, schema: z.ZodType<T>, query?: QueryParams): Promise<T> {
-    const raw = await client.request('official', 'GET', path, { query });
-    const parsed = schema.safeParse(raw);
-    if (!parsed.success)
-      throw changed(path, 'the response no longer has the fields unifi-mcp reads');
-    return parsed.data;
-  }
-
-  /** Follows offset/limit until `totalCount` is reached; an empty page also ends it. */
-  async function list<T extends z.ZodType>(
-    path: string,
-    item: T,
-    filter?: string,
-  ): Promise<z.infer<T>[]> {
-    const schema = officialPage(item);
-    const all: z.infer<T>[] = [];
-    for (;;) {
-      const query = { offset: all.length, limit: PAGE_SIZE, ...(filter ? { filter } : {}) };
-      const page = await get(path, schema, query);
-      all.push(...page.data);
-      if (page.data.length === 0 || all.length >= page.totalCount) return all;
-    }
-  }
-
-  /**
-   * Like `list`, but each record is checked on its own: one the schema rejects
-   * is skipped instead of failing the whole list, and its id and MAC are kept
-   * when they are strings. A page without the paging envelope, or a non-empty
-   * list (all pages) none of whose records parse, is still endpoint-changed.
-   * Skipped records are logged to stderr once per call, by id only.
-   */
-  async function listSkippingBad<T extends z.ZodType>(
-    path: string,
-    item: T,
-    noun: string,
-  ): Promise<TolerantList<z.infer<T>>> {
-    const records: z.infer<T>[] = [];
-    const skipped: SkippedRecord[] = [];
-    let offset = 0;
-    for (;;) {
-      const page = await get(path, officialPageEnvelope, { offset, limit: PAGE_SIZE });
-      for (const raw of page.data) {
-        const parsed = item.safeParse(raw);
-        if (parsed.success) records.push(parsed.data as z.infer<T>);
-        else skipped.push(skippedRecord(raw));
-      }
-      offset += page.data.length;
-      if (page.data.length === 0 || offset >= page.totalCount) break;
-    }
-    if (records.length === 0 && skipped.length > 0)
-      throw changed(path, 'no record has the fields unifi-mcp reads');
-    if (skipped.length > 0) console.error(skippedLog(path, noun, records.length, skipped));
-    return { records, skipped };
-  }
-
-  const site = (siteId: string, rest: string) => `/v1/sites/${encodeURIComponent(siteId)}${rest}`;
-  const device = (siteId: string, deviceId: string, rest = '') =>
-    site(siteId, `/devices/${encodeURIComponent(deviceId)}${rest}`);
-
-  async function send(
+  const get = <T>(path: string, schema: z.ZodType<T>, query?: QueryParams) =>
+    getParsed(client, path, schema, query);
+  const list = <T extends z.ZodType>(path: string, item: T, filter?: string) =>
+    listAll(client, path, item, filter);
+  const send = (
     method: 'POST' | 'PUT' | 'DELETE',
     path: string,
     body?: unknown,
     query?: QueryParams,
-  ): Promise<unknown> {
-    return client.request('official', method, path, {
-      ...(body === undefined ? {} : { body }),
-      ...(query === undefined ? {} : { query }),
-    });
-  }
-
-  /** A write whose answer unifi-mcp reads: a missing used field is endpoint-changed. */
-  async function sendParsed<T>(
-    method: 'POST' | 'PUT' | 'DELETE',
-    path: string,
-    schema: z.ZodType<T>,
-    opts: { body?: unknown; query?: QueryParams } = {},
-  ): Promise<T> {
-    const raw = await send(method, path, opts.body, opts.query);
-    const parsed = schema.safeParse(raw ?? {});
-    if (!parsed.success) {
-      throw new UnifiApiError({
-        kind: 'endpoint-changed',
-        method,
-        path,
-        detail: 'the response no longer has the fields unifi-mcp reads',
-      });
-    }
-    return parsed.data;
-  }
+  ) => sendRaw(client, method, path, body, query);
 
   const network = (s: string, n: string) => site(s, `/networks/${encodeURIComponent(n)}`);
   const wifi = (s: string, w: string) => site(s, `/wifi/broadcasts/${encodeURIComponent(w)}`);
@@ -321,7 +350,8 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     listDevices: (s) => list(site(s, '/devices'), officialDeviceSchema),
     deviceStats: (s, d) =>
       get(site(s, `/devices/${encodeURIComponent(d)}/statistics/latest`), deviceStatsSchema),
-    listClients: (s) => listSkippingBad(site(s, '/clients'), officialClientSchema, 'client'),
+    listClients: (s) =>
+      listSkippingBad(client, site(s, '/clients'), officialClientSchema, 'client'),
     listNetworks: (s) => list(site(s, '/networks'), officialNetworkSchema),
     listWifi: (s) => list(site(s, '/wifi/broadcasts'), wifiBroadcastSchema),
     listWans: (s) => list(site(s, '/wans'), wanSchema),
@@ -373,7 +403,9 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     },
     getFirewallObject: (s, kind, id) => get(firewallObject(s, kind, id), anyObjectSchema),
     async createFirewallObject(s, kind, body) {
-      return (await sendParsed('POST', site(s, FIREWALL_PATHS[kind]), createdSchema, { body })).id;
+      return (
+        await sendParsed(client, 'POST', site(s, FIREWALL_PATHS[kind]), createdSchema, { body })
+      ).id;
     },
     async updateFirewallObject(s, kind, id, body) {
       await send('PUT', firewallObject(s, kind, id), body);
@@ -394,15 +426,19 @@ export function createOfficialApi(client: UnifiHttpClient): OfficialApi {
     },
     listVouchers: (s, filter) => list(vouchers(s), voucherSchema, filter),
     async createVouchers(s, body) {
-      return (await sendParsed('POST', vouchers(s), voucherCreationSchema, { body })).vouchers;
+      return (await sendParsed(client, 'POST', vouchers(s), voucherCreationSchema, { body }))
+        .vouchers;
     },
     async deleteVoucher(s, v) {
       const path = `${vouchers(s)}/${encodeURIComponent(v)}`;
-      return (await sendParsed('DELETE', path, voucherDeletionSchema)).vouchersDeleted;
+      return (await sendParsed(client, 'DELETE', path, voucherDeletionSchema)).vouchersDeleted;
     },
     async deleteVouchers(s, filter) {
-      return (await sendParsed('DELETE', vouchers(s), voucherDeletionSchema, { query: { filter } }))
-        .vouchersDeleted;
+      return (
+        await sendParsed(client, 'DELETE', vouchers(s), voucherDeletionSchema, {
+          query: { filter },
+        })
+      ).vouchersDeleted;
     },
   };
 }

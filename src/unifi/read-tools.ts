@@ -36,6 +36,46 @@ const OFFLINE_STATES = new Set(['OFFLINE', 'CONNECTION_INTERRUPTED', 'ISOLATED']
 const BANDS: Record<string, string> = { ng: '2.4 GHz', na: '5 GHz', '6e': '6 GHz', ad: '60 GHz' };
 const GATEWAY_TYPES = new Set(['udm', 'ugw', 'uxg', 'ucg', 'udr']);
 
+function deviceName(mac: string, legacyRows: LegacyDevice[], devices: OfficialDevice[]): string {
+  return (
+    devices.find((o) => sameId(o.macAddress, mac))?.name ??
+    legacyRows.find((l) => sameId(l.mac, mac))?.name ??
+    'an unknown device'
+  );
+}
+
+/** What a device hangs off: its parent and port, WAN for a gateway, or where it last hung. */
+function uplinkOf(
+  d: OfficialDevice,
+  row: LegacyDevice,
+  legacyRows: LegacyDevice[],
+  devices: OfficialDevice[],
+): string | undefined {
+  const where = (mac: string, port: number | undefined) =>
+    `${deviceName(mac, legacyRows, devices)} port ${port ?? '?'}`;
+  if (row.uplinkMac) return where(row.uplinkMac, row.uplinkPort);
+  if (isGatewayModel(d.model) || GATEWAY_TYPES.has(row.type ?? '')) return 'WAN';
+  if (row.lastUplinkMac) return `${where(row.lastUplinkMac, row.lastUplinkPort)} (last seen)`;
+  return undefined;
+}
+
+function portsSummary(ports: LegacyDevice['ports']) {
+  if (ports.length === 0) return undefined;
+  const poeCapable = ports.filter((p) => p.poeInUse !== undefined);
+  return compact({
+    up: ports.filter((p) => p.up).length,
+    total: ports.length,
+    poeInUse: poeCapable.length ? poeCapable.filter((p) => p.poeInUse).length : undefined,
+  });
+}
+
+function radiosSummary(radios: LegacyDevice['radios']) {
+  if (radios.length === 0) return undefined;
+  return radios.map((r) =>
+    compact({ band: BANDS[r.radio] ?? r.radio, channel: r.channel, clients: r.clients }),
+  );
+}
+
 /**
  * The list's one-glance summary of a device from stat/device: what it hangs
  * off (parent name and port, or WAN for the gateway), ports up and PoE in use
@@ -44,35 +84,52 @@ const GATEWAY_TYPES = new Set(['udm', 'ugw', 'uxg', 'ucg', 'udr']);
 function deviceSummary(d: OfficialDevice, legacyRows: LegacyDevice[], devices: OfficialDevice[]) {
   const row = legacyRows.find((l) => sameId(l.mac, d.macAddress));
   if (!row) return {};
-  const parentName = (m: string) =>
-    devices.find((o) => sameId(o.macAddress, m))?.name ??
-    legacyRows.find((l) => sameId(l.mac, m))?.name ??
-    'an unknown device';
-  const uplink = row.uplinkMac
-    ? `${parentName(row.uplinkMac)} port ${row.uplinkPort ?? '?'}`
-    : isGatewayModel(d.model) || GATEWAY_TYPES.has(row.type ?? '')
-      ? 'WAN'
-      : row.lastUplinkMac
-        ? `${parentName(row.lastUplinkMac)} port ${row.lastUplinkPort ?? '?'} (last seen)`
-        : undefined;
-  const poeCapable = row.ports.filter((p) => p.poeInUse !== undefined);
   return compact({
-    uplink,
-    ports:
-      row.ports.length === 0
-        ? undefined
-        : compact({
-            up: row.ports.filter((p) => p.up).length,
-            total: row.ports.length,
-            poeInUse: poeCapable.length ? poeCapable.filter((p) => p.poeInUse).length : undefined,
-          }),
-    radios:
-      row.radios.length === 0
-        ? undefined
-        : row.radios.map((r) =>
-            compact({ band: BANDS[r.radio] ?? r.radio, channel: r.channel, clients: r.clients }),
-          ),
+    uplink: uplinkOf(d, row, legacyRows, devices),
+    ports: portsSummary(row.ports),
+    radios: radiosSummary(row.radios),
   });
+}
+
+interface ClientFilters {
+  network?: string;
+  wired?: boolean;
+  blocked?: boolean;
+  ap?: string;
+}
+
+function onNetwork(c: ClientRecord, network: string | undefined): boolean {
+  return network === undefined || sameText(c.network, network) || c.networkId === network;
+}
+
+function onUplink(c: ClientRecord, ap: string | undefined): boolean {
+  return (
+    ap === undefined ||
+    hasText(c.station?.last_uplink_name, ap) ||
+    sameId(c.station?.ap_mac, ap) ||
+    sameId(c.station?.sw_mac, ap)
+  );
+}
+
+function firstSeenSince(c: ClientRecord, since: number | undefined): boolean {
+  return since === undefined || (c.firstSeen !== undefined && c.firstSeen >= since);
+}
+
+/** Whether a client passes the list's filters; `showOffline` admits clients not connected now. */
+function keepClient(
+  c: ClientRecord,
+  a: ClientFilters,
+  since: number | undefined,
+  showOffline: boolean,
+): boolean {
+  return (
+    (showOffline || c.connected) &&
+    onNetwork(c, a.network) &&
+    (a.wired === undefined || c.wired === a.wired) &&
+    (a.blocked === undefined || c.blocked === a.blocked) &&
+    firstSeenSince(c, since) &&
+    onUplink(c, a.ap)
+  );
 }
 
 function deviceRow(d: OfficialDevice) {
@@ -303,18 +360,7 @@ export function createReadTools(deps: ReadDeps): ToolDefinition[] {
           a.firstSeenSince === undefined ? undefined : parseTime(a.firstSeenSince, now());
         const { records: all, note } = await loadClients(deps, site);
         const showOffline = a.includeOffline || a.blocked === true;
-        const keep = (c: ClientRecord) =>
-          (showOffline || c.connected) &&
-          (a.network === undefined ||
-            sameText(c.network, a.network) ||
-            c.networkId === a.network) &&
-          (a.wired === undefined || c.wired === a.wired) &&
-          (a.blocked === undefined || c.blocked === a.blocked) &&
-          (since === undefined || (c.firstSeen !== undefined && c.firstSeen >= since)) &&
-          (a.ap === undefined ||
-            hasText(c.station?.last_uplink_name, a.ap) ||
-            sameId(c.station?.ap_mac, a.ap) ||
-            sameId(c.station?.sw_mac, a.ap));
+        const keep = (c: ClientRecord) => keepClient(c, a, since, showOffline);
         const matched = all.filter(keep).sort((x, y) => (y.lastSeen ?? 0) - (x.lastSeen ?? 0));
         const { rows, truncated } = cut(matched, a.limit);
         return compact({
