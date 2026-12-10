@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
 import {
   NETS,
   SYSTEM_POLICY,
@@ -13,12 +12,20 @@ import {
   zones,
   without,
 } from './firewall-fixtures.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions } from './harness.js';
+import { OFFICIAL_SITE, useWriteConsole, type Out } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
+const { setup } = useWriteConsole();
 
-type Out = Record<string, unknown>;
+/** Creates the Internal → External BLOCK "lan-out" policy, with or without confirm. */
+async function createLanOut(call: ReturnType<typeof setup>['call'], confirm?: true): Promise<Out> {
+  return (await call('unifi_create_firewall_policy', {
+    name: 'lan-out',
+    action: 'BLOCK',
+    source: { zone: 'Internal' },
+    destination: { zone: 'External' },
+    ...(confirm ? { confirm } : {}),
+  })) as Out;
+}
 
 /** A user-defined DMZ → External block: touches nothing protected. */
 const DMZ_OUT = userPolicy(
@@ -120,12 +127,7 @@ describe('unifi_create_firewall_policy', () => {
 
   it('a side that is the Internal zone alone is confirm-level (R19): preview, nothing sent', async () => {
     const { call, writes } = setup(created);
-    const out = (await call('unifi_create_firewall_policy', {
-      name: 'lan-out',
-      action: 'BLOCK',
-      source: { zone: 'Internal' },
-      destination: { zone: 'External' },
-    })) as Out;
+    const out = await createLanOut(call);
     expect(writes).toEqual([]);
     expect(out.warning).toBe(
       `${WARNING} the policy's source includes pi-cluster, a protected network`,
@@ -139,13 +141,7 @@ describe('unifi_create_firewall_policy', () => {
 
   it('with confirm it is sent once and the result repeats the warning', async () => {
     const { call, writes } = setup(created);
-    const out = (await call('unifi_create_firewall_policy', {
-      name: 'lan-out',
-      action: 'BLOCK',
-      source: { zone: 'Internal' },
-      destination: { zone: 'External' },
-      confirm: true,
-    })) as Out;
+    const out = await createLanOut(call, true);
     expect(writes).toHaveLength(1);
     expect(out.warning).toContain(WARNING);
   });

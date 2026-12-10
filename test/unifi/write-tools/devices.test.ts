@@ -1,18 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { WRITE_TOOL_NAMES } from '../../../src/unifi/write-tools/index.js';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
 import { DAISY_CHAIN, FLEX_MAC, LIVE_LINKS, statDevice } from '../topology.js';
 import {
   LEGACY_SITE,
   OFFICIAL_SITE,
-  fakeWriteConsole,
   withOfflineUser,
-  type ConsoleOptions,
+  useWriteConsole,
+  type Out,
 } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
+const { setup } = useWriteConsole();
 
 const GATEWAY = '0b8af13c-8fc3-3809-96d4-cd4e6e1720c8';
 /** device-2, USW Ultra 60W: carries the k3s nodes. */
@@ -20,8 +18,6 @@ const PI_SWITCH = '3bd4c282-e99a-31b8-88bb-4a86e3f36403';
 /** device-4, USW Flex: Default clients only. */
 const FLEX = '15e622d8-6668-3466-8e66-20734abe3e10';
 const WARNING = 'This can cut unifi-mcp off from the console:';
-
-type Out = Record<string, unknown>;
 
 /** A k3s node that is offline, last seen on the Flex's port 6. */
 const offlineNode = withOfflineUser({

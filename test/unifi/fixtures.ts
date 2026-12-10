@@ -11,7 +11,7 @@ import { UnifiApiError } from '../../src/http/errors.js';
 import type { ToolDefinition } from '../../src/mcp/types.js';
 import { createLegacyApi } from '../../src/unifi/legacy.js';
 import { createOfficialApi } from '../../src/unifi/official.js';
-import type { ReadDeps } from '../../src/unifi/read-tools.js';
+import { createReadTools, type ReadDeps } from '../../src/unifi/read-tools.js';
 import { createSiteManagerApi } from '../../src/unifi/sitemanager.js';
 import { createSiteResolver } from '../../src/unifi/sites.js';
 import { createSyslogApi } from '../../src/unifi/syslog.js';
@@ -159,6 +159,35 @@ export function readDeps(
     sites: createSiteResolver(console_),
     now: () => now,
   };
+}
+
+/** The read tools over fresh fake deps, with a caller for them. */
+export function readSetup(opts: Parameters<typeof readDeps>[0] = {}) {
+  const deps = readDeps(opts);
+  const tools = createReadTools(deps);
+  return { deps, tools, call: caller(tools) };
+}
+
+/** The official client list times out, so clients come from the legacy list alone. */
+export function failOfficialClients(deps: ReadDeps): void {
+  deps.official.listClients = async () => {
+    throw new UnifiApiError({
+      kind: 'timeout',
+      method: 'GET',
+      path: '/clients',
+      detail: 'official API timed out',
+    });
+  };
+}
+
+/** The legacy site DPI answers one app row (app 3 in category 0). */
+export function stubSiteDpiApp3(deps: ReadDeps): void {
+  deps.legacy.siteDpi = async () => [
+    {
+      by_app: [{ app: 3, cat: 0, rx_bytes: 1, tx_bytes: 1 }],
+      by_cat: [{ cat: 0, rx_bytes: 1, tx_bytes: 1 }],
+    },
+  ];
 }
 
 /** Calls a tool the way the MCP server does: arguments parsed (defaults applied, unknown keys stripped) first. */

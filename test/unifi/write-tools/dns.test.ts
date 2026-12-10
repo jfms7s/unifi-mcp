@@ -2,14 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
 import { consoleHost } from '../../../src/unifi/write-tools/common.js';
 import { consoleRedirect } from '../../../src/unifi/write-tools/dns.js';
-import { useServer } from '../helpers.js';
-import { dnsPolicies } from './firewall-fixtures.js';
-import { without } from './firewall-fixtures.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions } from './harness.js';
+import { dnsPolicies, without } from './firewall-fixtures.js';
+import { OFFICIAL_SITE, useWriteConsole, type Out } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
-type Out = Record<string, unknown>;
+const { setup } = useWriteConsole();
 
 const DNS = `${OFFICIAL_SITE}/dns/policies`;
 const RECORD = {

@@ -1,8 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { createServer } from '../../src/mcp/server.js';
 import { defineTool } from '../../src/mcp/types.js';
 import {
   guarded,
@@ -14,6 +11,7 @@ import {
 } from '../../src/unifi/guard.js';
 import { confirmInput } from '../../src/unifi/inputs.js';
 import type { KnownClient } from '../../src/unifi/legacy.js';
+import { connect as connectTools } from '../helpers/sdk.js';
 import { readDeps } from './fixtures.js';
 import {
   AP_MAC,
@@ -441,11 +439,7 @@ describe('guarded through the MCP SDK argument parsing', () => {
           clients,
         ),
     });
-    const server = createServer([tool]);
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: 't', version: '0' });
-    await Promise.all([client.connect(ct), server.connect(st)]);
-    return client;
+    return connectTools([tool]);
   }
   const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0]!.text;
 

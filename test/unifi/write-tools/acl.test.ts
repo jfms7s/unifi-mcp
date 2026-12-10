@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
-import { NETS, WARNING, aclRules } from './firewall-fixtures.js';
-import { without } from './firewall-fixtures.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions } from './harness.js';
+import { NETS, WARNING, aclRules, without } from './firewall-fixtures.js';
+import { OFFICIAL_SITE, useWriteConsole, type Out } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
-type Out = Record<string, unknown>;
+const { server, setup } = useWriteConsole();
 
 const ACL = `${OFFICIAL_SITE}/acl-rules`;
 const created = { officialReply: { id: '66666666-0000-4000-8000-000000000009' } };

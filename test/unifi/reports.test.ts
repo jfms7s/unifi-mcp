@@ -1,14 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { UnifiApiError } from '../../src/http/errors.js';
 import { downsample } from '../../src/unifi/reports.js';
-import { createReadTools } from '../../src/unifi/read-tools.js';
-import { FIXTURE_NOW, caller, readDeps } from './fixtures.js';
-
-function setup(opts: Parameters<typeof readDeps>[0] = {}) {
-  const deps = readDeps(opts);
-  const tools = createReadTools(deps);
-  return { deps, tools, call: caller(tools) };
-}
+import { FIXTURE_NOW, failOfficialClients, readSetup, stubSiteDpiApp3 } from './fixtures.js';
 
 interface Report {
   scope: string;
@@ -94,7 +86,7 @@ describe('downsample', () => {
 
 describe('unifi_traffic_report', () => {
   it('returns at most 200 points of the gateway report with bytes and latency', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_traffic_report', {
       scope: 'gateway',
       interval: '5minutes',
@@ -108,7 +100,7 @@ describe('unifi_traffic_report', () => {
   });
 
   it('picks an interval from the range when none is given', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     expect(((await call('unifi_traffic_report', { scope: 'site' })) as Report).interval).toBe(
       '5minutes',
     );
@@ -121,20 +113,20 @@ describe('unifi_traffic_report', () => {
   });
 
   it('reports site client counts and combined WAN bytes', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_traffic_report', { scope: 'site', interval: 'hourly' })) as Report;
     expect(r.points[0]).toMatchObject({ bytes: expect.any(Number), clients: expect.any(Number) });
     expect(r.downsampled).toBeUndefined();
   });
 
   it('asks the console for the scope, interval and range it was given', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     await call('unifi_traffic_report', { scope: 'site', interval: 'daily', since: '2d' });
     expect(deps.console.calls).toContain('POST /s/default/stat/report/daily.site');
   });
 
   it('needs a device for an AP report and reports that AP', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     await expect(call('unifi_traffic_report', { scope: 'ap' })).rejects.toThrow(/needs a device/);
     const r = (await call('unifi_traffic_report', {
       scope: 'ap',
@@ -145,7 +137,7 @@ describe('unifi_traffic_report', () => {
   });
 
   it('needs a client for a client report and reports that client only', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     await expect(call('unifi_traffic_report', { scope: 'client' })).rejects.toThrow(
       /needs a client/,
     );
@@ -159,7 +151,7 @@ describe('unifi_traffic_report', () => {
   });
 
   it('says so when the device or client is unknown', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     await expect(
       call('unifi_traffic_report', { scope: 'ap', device: 'no-such-ap' }),
     ).rejects.toThrow(/No device/);
@@ -169,7 +161,7 @@ describe('unifi_traffic_report', () => {
   });
 
   it('refuses to guess between devices or clients in a traffic report', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const d = (await call('unifi_traffic_report', { scope: 'ap', device: 'device-' })) as {
       ambiguous?: boolean;
     };
@@ -183,7 +175,7 @@ describe('unifi_traffic_report', () => {
   it.each(['site', 'client'])(
     'rejects a device for a %s report instead of ignoring it',
     async (scope) => {
-      const { call } = setup();
+      const { call } = readSetup();
       await expect(
         call('unifi_traffic_report', { scope, device: 'Gateway CGU', client: '02:00:00:00:00:8f' }),
       ).rejects.toThrow(`device is only for scope ap or gateway, not ${scope}`);
@@ -193,7 +185,7 @@ describe('unifi_traffic_report', () => {
   it.each(['site', 'ap', 'gateway'])(
     'rejects a client for a %s report instead of ignoring it',
     async (scope) => {
-      const { call } = setup();
+      const { call } = readSetup();
       await expect(
         call('unifi_traffic_report', {
           scope,
@@ -205,7 +197,7 @@ describe('unifi_traffic_report', () => {
   );
 
   it('an AP report on a device that is not an AP is refused, naming the APs', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     await expect(call('unifi_traffic_report', { scope: 'ap', device: 'device-2' })).rejects.toThrow(
       'device-2 is not an access point; the access points are: device-3',
     );
@@ -214,15 +206,8 @@ describe('unifi_traffic_report', () => {
   });
 
   it('a client report passes on the note when the official client list failed', async () => {
-    const { deps, call } = setup();
-    deps.official.listClients = async () => {
-      throw new UnifiApiError({
-        kind: 'timeout',
-        method: 'GET',
-        path: '/clients',
-        detail: 'official API timed out',
-      });
-    };
+    const { deps, call } = readSetup();
+    failOfficialClients(deps);
     const r = (await call('unifi_traffic_report', {
       scope: 'client',
       client: '02:00:00:00:00:8f',
@@ -236,7 +221,7 @@ describe('unifi_traffic_report', () => {
 
   describe('with two gateways', () => {
     function twoGateways() {
-      const ctx = setup();
+      const ctx = readSetup();
       const list = ctx.deps.official.listDevices.bind(ctx.deps.official);
       ctx.deps.official.listDevices = async (siteId) => {
         const devices = await list(siteId);
@@ -281,14 +266,14 @@ describe('unifi_traffic_report', () => {
   });
 
   it('a gateway report on a device that is not a gateway is refused', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     await expect(
       call('unifi_traffic_report', { scope: 'gateway', device: 'device-2' }),
     ).rejects.toThrow('device-2 is not a gateway');
   });
 
   it('keeps only points inside the range', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_traffic_report', {
       scope: 'gateway',
       interval: '5minutes',
@@ -304,7 +289,7 @@ describe('unifi_traffic_report', () => {
 const QQ = (4 << 16) | 4;
 describe('unifi_top_apps', () => {
   it('names applications and categories from the DPI catalogue, biggest first', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     deps.legacy.siteDpi = async () => [
       {
         by_app: [
@@ -335,7 +320,7 @@ describe('unifi_top_apps', () => {
   });
 
   it('shows an id the catalogue lacks as "app <id>" and keeps the top 10', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     deps.legacy.siteDpi = async () => [
       {
         by_app: Array.from({ length: 15 }, (_, i) => ({
@@ -353,7 +338,7 @@ describe('unifi_top_apps', () => {
   });
 
   it('tries the raw id first, then the decoded one, and merges only what names the same entry', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     deps.legacy.siteDpi = async () => [
       {
         by_app: [
@@ -373,16 +358,11 @@ describe('unifi_top_apps', () => {
   });
 
   it('falls back to app/category ids with a note when the DPI catalogue is unavailable', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     deps.official.listDpiApps = async () => {
       throw new Error('catalogue down');
     };
-    deps.legacy.siteDpi = async () => [
-      {
-        by_app: [{ app: 3, cat: 0, rx_bytes: 1, tx_bytes: 1 }],
-        by_cat: [{ cat: 0, rx_bytes: 1, tx_bytes: 1 }],
-      },
-    ];
+    stubSiteDpiApp3(deps);
     const r = (await call('unifi_top_apps')) as Apps;
     expect(r.apps[0]?.name).toBe('app 3');
     expect(r.categories[0]?.name).toBe('Instant messengers');
@@ -390,16 +370,11 @@ describe('unifi_top_apps', () => {
   });
 
   it('falls back to category ids with a note when only the category catalogue is unavailable', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     deps.official.listDpiCategories = async () => {
       throw new Error('categories down');
     };
-    deps.legacy.siteDpi = async () => [
-      {
-        by_app: [{ app: 3, cat: 0, rx_bytes: 1, tx_bytes: 1 }],
-        by_cat: [{ cat: 0, rx_bytes: 1, tx_bytes: 1 }],
-      },
-    ];
+    stubSiteDpiApp3(deps);
     const r = (await call('unifi_top_apps')) as Apps;
     expect(r.apps[0]).toMatchObject({ name: 'ICQ', category: 'category 0' });
     expect(r.categories[0]?.name).toBe('category 0');
@@ -407,7 +382,7 @@ describe('unifi_top_apps', () => {
   });
 
   it('asks stat/stadpi for one client and reads only that client', async () => {
-    const { deps, call } = setup();
+    const { deps, call } = readSetup();
     const asked: Array<string[] | undefined> = [];
     deps.legacy.stationDpi = async (_ref, macs) => {
       asked.push(macs);
@@ -423,31 +398,24 @@ describe('unifi_top_apps', () => {
   });
 
   it('says why when the console has no DPI rows, with the real fixtures', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_top_apps')) as Apps;
     expect(r.apps).toEqual([]);
     expect(r.note).toMatch(/no DPI data/i);
   });
 
   it("a client's top apps pass on the note when the official client list failed", async () => {
-    const { deps, call } = setup();
-    deps.official.listClients = async () => {
-      throw new UnifiApiError({
-        kind: 'timeout',
-        method: 'GET',
-        path: '/clients',
-        detail: 'official API timed out',
-      });
-    };
+    const { deps, call } = readSetup();
+    failOfficialClients(deps);
     const r = (await call('unifi_top_apps', { client: '02:00:00:00:00:8f' })) as Apps;
     expect(r.scope).toBe('client');
     expect(r.note).toMatch(/no DPI data.*; the official client list didn't answer/i);
-    const ok = (await setup().call('unifi_top_apps', { client: '02:00:00:00:00:8f' })) as Apps;
+    const ok = (await readSetup().call('unifi_top_apps', { client: '02:00:00:00:00:8f' })) as Apps;
     expect(ok.note ?? '').not.toMatch(/official client list/);
   });
 
   it('refuses to guess between clients', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_top_apps', { client: 'client-' })) as Apps;
     expect(r.ambiguous).toBe(true);
   });
@@ -455,9 +423,9 @@ describe('unifi_top_apps', () => {
 
 describe('unifi_isp_metrics', () => {
   it('is registered only with Site Manager and summarises ISP latency, loss and uptime', async () => {
-    const without = setup({ sitemanager: false });
+    const without = readSetup({ sitemanager: false });
     expect(without.tools.map((t) => t.name)).not.toContain('unifi_isp_metrics');
-    const { call } = setup();
+    const { call } = readSetup();
     const r = (await call('unifi_isp_metrics')) as {
       interval: string;
       series: Array<Record<string, unknown>>;
@@ -470,7 +438,7 @@ describe('unifi_isp_metrics', () => {
   });
 
   it('uses hourly data for a range over a day', async () => {
-    const { call } = setup();
+    const { call } = readSetup();
     expect(
       ((await call('unifi_isp_metrics', { since: '7d' })) as { interval: string }).interval,
     ).toBe('1h');

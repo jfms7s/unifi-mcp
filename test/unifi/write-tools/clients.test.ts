@@ -1,16 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
-import {
-  LEGACY_SITE,
-  OFFICIAL_SITE,
-  fakeWriteConsole,
-  withAccess,
-  type ConsoleOptions,
-} from './harness.js';
+import { LEGACY_SITE, OFFICIAL_SITE, withAccess, useWriteConsole } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
+const { setup } = useWriteConsole();
+type Console = ReturnType<typeof setup>;
 
 /** client-3: an idle IoT client, 192.168.11.154. */
 const CLIENT_3_MAC = '02:00:00:00:00:07';
@@ -145,6 +138,17 @@ describe('unifi_authorize_guest / unifi_unauthorize_guest', () => {
   const guest = { fixtures: { 'official-clients': withAccess('client-3', 'GUEST') } };
   const ACTIONS = `${OFFICIAL_SITE}/clients/${CLIENT_3_OFFICIAL}/actions`;
 
+  /** Authorizing client-3 without limits sends only the action. */
+  async function expectPlainAuthorize(call: Console['call'], writes: Console['writes']) {
+    expect(await call('unifi_authorize_guest', { client: 'client-3' })).toEqual({
+      changed: 'guest authorized',
+      client: 'client-3',
+    });
+    expect(writes).toEqual([
+      { method: 'POST', path: ACTIONS, body: { action: 'AUTHORIZE_GUEST_ACCESS' } },
+    ]);
+  }
+
   it('authorize posts the official action with every limit, by official id', async () => {
     const { call, writes } = setup({
       ...guest,
@@ -186,13 +190,7 @@ describe('unifi_authorize_guest / unifi_unauthorize_guest', () => {
 
   it('authorize without limits sends only the action', async () => {
     const { call, writes } = setup(guest);
-    expect(await call('unifi_authorize_guest', { client: 'client-3' })).toEqual({
-      changed: 'guest authorized',
-      client: 'client-3',
-    });
-    expect(writes).toEqual([
-      { method: 'POST', path: ACTIONS, body: { action: 'AUTHORIZE_GUEST_ACCESS' } },
-    ]);
+    await expectPlainAuthorize(call, writes);
   });
 
   it('unauthorize posts UNAUTHORIZE_GUEST_ACCESS', async () => {
@@ -281,13 +279,7 @@ describe('unifi_authorize_guest / unifi_unauthorize_guest', () => {
       );
       page.totalCount = page.data.length;
       const { call, writes } = setup({ fixtures: { 'official-clients': page } });
-      expect(await call('unifi_authorize_guest', { client: 'client-3' })).toEqual({
-        changed: 'guest authorized',
-        client: 'client-3',
-      });
-      expect(writes).toEqual([
-        { method: 'POST', path: ACTIONS, body: { action: 'AUTHORIZE_GUEST_ACCESS' } },
-      ]);
+      await expectPlainAuthorize(call, writes);
     });
 
     it('an unlisted client may also be a skipped record with no MAC, and the refusal says so', async () => {
