@@ -1,18 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { liveFixture } from '../../fixtures/live.js';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions } from './harness.js';
+import { OFFICIAL_SITE, type ConsoleOptions, useWriteConsole, type Out } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
+const { setup } = useWriteConsole();
 
 const DEFAULT_NET = '50edfc66-8b84-4f92-8753-9d69a080a695';
 const IOT = 'f1b4fdb6-c787-4421-92bb-56d55e0ea95a';
 const PI_CLUSTER = '80ec407d-e455-4a87-8b26-846881ebf07f';
 const WARNING = 'This can cut unifi-mcp off from the console:';
 
-type Out = Record<string, unknown>;
 type NetworkRow = Record<string, unknown> & { id: string; metadata: unknown; default: boolean };
 
 const listRow = (id: string) =>

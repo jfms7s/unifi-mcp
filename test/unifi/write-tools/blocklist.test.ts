@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
 import { WARNING, ZONES, policies, trafficLists, userPolicy } from './firewall-fixtures.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions, type Write } from './harness.js';
+import {
+  OFFICIAL_SITE,
+  type ConsoleOptions,
+  type Write,
+  useWriteConsole,
+  type Out,
+} from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
-
-type Out = Record<string, unknown>;
+const { setup } = useWriteConsole();
 
 const LIST_ID = '44444444-0000-4000-8000-000000000001';
 const listFilter = {

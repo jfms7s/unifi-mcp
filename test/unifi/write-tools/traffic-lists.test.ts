@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
 import { WARNING, ZONES, policies, trafficLists, userPolicy } from './firewall-fixtures.js';
-import { OFFICIAL_SITE, fakeWriteConsole, type ConsoleOptions } from './harness.js';
+import { OFFICIAL_SITE, useWriteConsole, type Out } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
-type Out = Record<string, unknown>;
+const { setup } = useWriteConsole();
 
 const LISTS = `${OFFICIAL_SITE}/traffic-matching-lists`;
 const SCANNERS = {

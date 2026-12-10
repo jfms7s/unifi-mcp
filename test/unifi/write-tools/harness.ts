@@ -13,8 +13,11 @@ import { createSyslogApi } from '../../../src/unifi/syslog.js';
 import { createWriteTools, type WriteDeps } from '../../../src/unifi/write-tools/index.js';
 import { liveFixture } from '../../fixtures/live.js';
 import { caller, fixtureName, orderingFor } from '../fixtures.js';
-import { BASE, SITE_ID, testClient } from '../helpers.js';
+import { BASE, SITE_ID, testClient, useServer } from '../helpers.js';
 import { LIVE_LINKS, statDevice, type LinkSpec } from '../topology.js';
+
+/** A tool's JSON result, as the tests read it. */
+export type Out = Record<string, unknown>;
 
 /** Paths as the console sees them, so assertions read like the API docs. */
 export const OFFICIAL_SITE = `/proxy/network/integration/v1/sites/${SITE_ID}`;
@@ -109,19 +112,31 @@ function fixtureReply(name: string, opts: ConsoleOptions): Response {
   return HttpResponse.json(body as never);
 }
 
-/** What a GET under /proxy/network answers. */
-function readReply(request: Request, opts: ConsoleOptions): Response {
-  const path = new URL(request.url).pathname;
-  const [prefix, api] = PREFIXES.find(([p]) => path.startsWith(`${p}/`)) ?? [];
-  if (prefix === undefined || api === undefined) throw new Error(`no fixture for ${path}`);
-  if (opts.zbfOff && ZBF_PATH.test(path)) return zbfOffReply();
-  const name = fixtureName(api, path.slice(prefix.length));
-  const site = siteOf(path, opts);
-  if (site?.fixtures?.[name] !== undefined) return HttpResponse.json(site.fixtures[name] as never);
+/** The multi-site answers: an extra site's own fixture, or the sites list with the extras in it. */
+function siteReply(path: string, name: string, opts: ConsoleOptions): Response | undefined {
+  const own = siteOf(path, opts)?.fixtures?.[name];
+  if (own !== undefined) return HttpResponse.json(own as never);
   if (name === 'official-sites' && opts.extraSites) {
     return HttpResponse.json(sitesWith(opts.extraSites) as never);
   }
-  return derivedReply(name, request, opts) ?? fixtureReply(name, opts);
+  return undefined;
+}
+
+/** The fixture a console path is answered from; a path outside the two APIs has none. */
+function fixtureNameOf(path: string): string {
+  const [prefix, api] = PREFIXES.find(([p]) => path.startsWith(`${p}/`)) ?? [];
+  if (prefix === undefined || api === undefined) throw new Error(`no fixture for ${path}`);
+  return fixtureName(api, path.slice(prefix.length));
+}
+
+/** What a GET under /proxy/network answers. */
+function readReply(request: Request, opts: ConsoleOptions): Response {
+  const path = new URL(request.url).pathname;
+  const name = fixtureNameOf(path);
+  if (opts.zbfOff && ZBF_PATH.test(path)) return zbfOffReply();
+  return (
+    siteReply(path, name, opts) ?? derivedReply(name, request, opts) ?? fixtureReply(name, opts)
+  );
 }
 
 /** A POST, PUT or DELETE as the test will assert on it. */
@@ -198,4 +213,10 @@ export function withAccess(name: string, type: string): unknown {
   if (!row) throw new Error(`no official client named ${name}`);
   row.access = { type };
   return page;
+}
+
+/** The msw server for a test file, and a `setup` that stands a write console up on it. */
+export function useWriteConsole() {
+  const server = useServer();
+  return { server, setup: (opts?: ConsoleOptions) => fakeWriteConsole(server, opts) };
 }

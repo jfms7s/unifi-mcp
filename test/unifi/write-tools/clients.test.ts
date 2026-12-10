@@ -1,16 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, expectRejectsLooseConfirm } from '../../helpers/sdk.js';
-import { useServer } from '../helpers.js';
-import {
-  LEGACY_SITE,
-  OFFICIAL_SITE,
-  fakeWriteConsole,
-  withAccess,
-  type ConsoleOptions,
-} from './harness.js';
+import { LEGACY_SITE, OFFICIAL_SITE, withAccess, useWriteConsole } from './harness.js';
 
-const server = useServer();
-const setup = (opts?: ConsoleOptions) => fakeWriteConsole(server, opts);
+const { setup } = useWriteConsole();
 type Console = ReturnType<typeof setup>;
 
 /** client-3: an idle IoT client, 192.168.11.154. */
