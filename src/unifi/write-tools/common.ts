@@ -36,7 +36,7 @@ export function write(opts: { destructive: boolean; idempotent: boolean }): Tool
 }
 
 /** How long a loaded scope is trusted: long enough to spare the console, short enough to see a new device or subnet. */
-export const SCOPE_TTL_MS = 5 * 60_000;
+const SCOPE_TTL_MS = 5 * 60_000;
 
 /**
  * Loads a site's scope on first use and keeps it for `SCOPE_TTL_MS`, then

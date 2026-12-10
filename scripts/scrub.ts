@@ -21,10 +21,10 @@
 
 export const REDACTED = '<redacted>';
 /** What the console (the gateway itself) is called in the fixtures. */
-export const CONSOLE_NAME = 'Gateway CGU';
+const CONSOLE_NAME = 'Gateway CGU';
 
 /** Names kept as they are: the tests and the spec refer to them. */
-export const ALLOWED_NAMES: ReadonlySet<string> = new Set([
+const ALLOWED_NAMES: ReadonlySet<string> = new Set([
   'pi-cluster',
   'data-archive',
   'MAC Hub',
@@ -45,7 +45,7 @@ const WELL_KNOWN_IPS: ReadonlySet<string> = new Set([
 
 type NameKind = 'console' | 'client' | 'device' | 'ssid' | 'user';
 
-export interface ScrubMap {
+interface ScrubMap {
   readonly macs: Map<string, string>;
   readonly ipv4: Map<string, string>;
   readonly ipv6: Map<string, string>;

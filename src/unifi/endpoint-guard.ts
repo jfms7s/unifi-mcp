@@ -3,7 +3,7 @@ import type { HttpMethod, QueryParams, UnifiHttpClient } from '../http/client.js
 import { UnifiApiError } from '../http/errors.js';
 import { legacyEnvelope, sysInfoSchema } from './schemas.js';
 
-export type GuardedApi = 'legacy' | 'v2';
+type GuardedApi = 'legacy' | 'v2';
 
 export interface GuardedCall<T> {
   api: GuardedApi;

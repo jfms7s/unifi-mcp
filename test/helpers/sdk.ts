@@ -17,7 +17,7 @@ export async function connect(tools: Parameters<typeof createServer>[0]): Promis
 }
 
 /** Everything a confirm-level tool must refuse to treat as a confirmation. */
-export const LOOSE_CONFIRMS: unknown[] = ['true', 1, 'yes', {}, [true], false, null, 'false', 0];
+const LOOSE_CONFIRMS: unknown[] = ['true', 1, 'yes', {}, [true], false, null, 'false', 0];
 
 /** Each loose confirm either errors at the SDK or returns the preview; none reaches `spy`. */
 export async function expectRejectsLooseConfirm(

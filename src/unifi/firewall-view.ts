@@ -12,7 +12,7 @@ export interface FirewallNames {
 }
 
 /** A policy as the console returns it or as a caller builds it (fields unchecked). */
-export interface PolicyLike {
+interface PolicyLike {
   name?: string;
   enabled?: boolean;
   action?: { type?: string };
@@ -43,7 +43,7 @@ function ports(filter: PolicyFilter['portFilter'], names: FirewallNames): string
 }
 
 /** What a side's filter matches, or undefined for none (the whole zone). */
-export function filterText(raw: unknown, names: FirewallNames): string | undefined {
+function filterText(raw: unknown, names: FirewallNames): string | undefined {
   if (raw == null) return undefined;
   const parsed = policyFilterSchema.safeParse(raw);
   if (!parsed.success) return '[filtered]';

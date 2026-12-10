@@ -1,4 +1,4 @@
-export type UnifiErrorKind =
+type UnifiErrorKind =
   | 'unreachable'
   | 'status'
   | 'endpoint-changed'
@@ -6,7 +6,7 @@ export type UnifiErrorKind =
   | 'timeout'
   | 'zbf-disabled';
 
-export interface UnifiApiErrorOptions {
+interface UnifiApiErrorOptions {
   kind: UnifiErrorKind;
   method: string;
   path: string;

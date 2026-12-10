@@ -38,7 +38,7 @@ export interface OfficialClientsStatus {
   skippedWithoutMac: number;
 }
 
-export interface LoadedClients {
+interface LoadedClients {
   records: ClientRecord[];
   /**
    * Set when the official client list failed (the records are legacy-only,
@@ -56,7 +56,7 @@ export const officialClientsNote = (error: unknown) =>
 const clientRecords = (n: number) => `${n} client record${n === 1 ? '' : 's'}`;
 
 /** For the client tools: some official records were skipped. */
-export const skippedClientsNote = (n: number) =>
+const skippedClientsNote = (n: number) =>
   `${clientRecords(n)} from the official API couldn't be read; those clients have no official id or access type, so guest actions on them are unavailable`;
 
 /** For counts taken from the official list: the skipped records are not in them. */

@@ -52,7 +52,7 @@ export function useServer() {
   return server;
 }
 
-export const HTML_404 =
+const HTML_404 =
   '<!doctype html><html lang="en"><head><title>HTTP Status 404 – Not Found</title></head>' +
   '<body><h1>HTTP Status 404 – Not Found</h1></body></html>';
 

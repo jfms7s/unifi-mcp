@@ -147,7 +147,6 @@ export const deviceSchema = deviceLinkSchema.extend({
   port_table: z.array(devicePortSchema).optional(),
   radio_table_stats: z.array(radioStatsSchema).optional(),
 });
-export type Device = z.infer<typeof deviceSchema>;
 
 /** rest/user: every client the console has ever seen. */
 export const userSchema = z.object({
@@ -283,7 +282,7 @@ export const SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'] as const;
 
 const parameterSchema = z.object({ id: z.string().optional(), name: z.string().optional() });
 
-export const syslogEntrySchema = z.object({
+const syslogEntrySchema = z.object({
   id: z.string(),
   timestamp: z.number(),
   category: z.string(),

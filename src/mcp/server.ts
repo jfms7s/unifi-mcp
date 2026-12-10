@@ -8,7 +8,7 @@ import type { ToolDefinition } from './types.js';
 // relative path resolves from both src/mcp (tests) and dist/mcp (the image).
 const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
-export function toolResult(value: unknown): { content: Array<{ type: 'text'; text: string }> } {
+function toolResult(value: unknown): { content: Array<{ type: 'text'; text: string }> } {
   const text = value === undefined ? 'Success.' : JSON.stringify(value, null, 2);
   return { content: [{ type: 'text', text }] };
 }

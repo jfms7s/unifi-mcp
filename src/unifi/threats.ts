@@ -43,7 +43,7 @@ export interface ThreatSummary {
   topRemotesOverall: Array<{ ip: string; count: number; lanSides: string[] }>;
 }
 
-export interface ThreatOptions {
+interface ThreatOptions {
   maxGroups: number;
   /** Set when the scan stopped at the ceiling; the oldest entry it reached. */
   truncatedAt?: number;
