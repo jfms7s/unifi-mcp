@@ -66,13 +66,15 @@ function duplicateNote(policies: FirewallPolicy[], names: FirewallNames): string
   return `${total} user-defined policies are ${groups.length} rules, ${each} (${ips}see unifi_posture_audit duplicate-policies)`;
 }
 
-const aclEndpoint = (e: AclRule['sourceFilter'], names: FirewallNames) => {
+const endpointTarget = (e: NonNullable<AclRule['sourceFilter']>, names: FirewallNames): string =>
+  e.networkIds?.map((id) => names.network(id) ?? id).join(', ') ??
+  e.ipAddressesOrSubnets?.join(',') ??
+  e.macAddresses?.join(',') ??
+  e.type.toLowerCase();
+
+export const aclEndpoint = (e: AclRule['sourceFilter'], names: FirewallNames): string => {
   if (!e) return 'any';
-  const what =
-    e.networkIds?.map((id) => names.network(id) ?? id).join(', ') ??
-    e.ipAddressesOrSubnets?.join(',') ??
-    e.macAddresses?.join(',') ??
-    e.type.toLowerCase();
+  const what = endpointTarget(e, names);
   return e.portFilter?.length ? `${what} port ${e.portFilter.join(',')}` : what;
 };
 
