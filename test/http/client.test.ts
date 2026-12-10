@@ -2,8 +2,14 @@ import { HttpResponse, delay, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { UnifiMcpConfig } from '../../src/config.js';
-import { createUnifiHttpClient, type FetchFn } from '../../src/http/client.js';
+import {
+  createUnifiHttpClient,
+  type FetchFn,
+  type FetchInit,
+  type FetchResponse,
+} from '../../src/http/client.js';
 import { UnifiApiError } from '../../src/http/errors.js';
+import { PinnedCertificateMismatch } from '../../src/http/tls.js';
 
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
@@ -304,5 +310,268 @@ describe('createUnifiHttpClient', () => {
     const error = await failure(client.request('official', 'GET', '/v1/sites'));
     expect(error.kind).toBe('unreachable');
     expect(error.message).toMatch(/^Cannot reach UniFi at https:\/\/console\.test for GET/);
+  });
+});
+
+describe('createUnifiHttpClient characterisation', () => {
+  function reply(
+    status: number,
+    body: string,
+    headers: Record<string, string> = {},
+  ): FetchResponse {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name) => headers[name.toLowerCase()] ?? null },
+      text: () => Promise.resolve(body),
+    };
+  }
+
+  function stub(response: FetchResponse | (() => Promise<FetchResponse>)) {
+    const calls: { url: string; init: FetchInit }[] = [];
+    const fetch: FetchFn = (url, init) => {
+      calls.push({ url, init });
+      return typeof response === 'function' ? response() : Promise.resolve(response);
+    };
+    return { calls, client: createUnifiHttpClient(config(), { fetch }) };
+  }
+
+  it('passes manual redirect, a dispatcher for the console, and none for Site Manager', async () => {
+    const { calls, client: c } = stub(reply(200, '{}'));
+    await c.request('official', 'GET', '/v1/x');
+    await c.request('sitemanager', 'GET', '/v1/hosts');
+    expect(calls[0]?.init.redirect).toBe('manual');
+    expect(calls[0]?.init.dispatcher).toBeDefined();
+    expect(calls[1]?.init.redirect).toBe('manual');
+    expect(calls[1]?.init.dispatcher).toBeUndefined();
+    expect(calls[1]?.url).toBe('https://api.ui.com/v1/hosts');
+  });
+
+  it('sends exact headers and body, with Content-Type only when there is a body', async () => {
+    const { calls, client: c } = stub(reply(200, '{}'));
+    await c.request('legacy', 'POST', '/x', { body: { a: 1 }, query: { q: 'v w' } });
+    await c.request('legacy', 'GET', '/x');
+    expect(calls[0]?.url).toBe(`${BASE}/proxy/network/api/x?q=v+w`);
+    expect(calls[0]?.init.headers).toEqual({
+      'X-API-KEY': KEY,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
+    expect(calls[0]?.init.body).toBe('{"a":1}');
+    expect(calls[1]?.init.headers).toEqual({ 'X-API-KEY': KEY, Accept: 'application/json' });
+    expect(calls[1]?.init.body).toBeUndefined();
+    expect(calls[1]?.url).toBe(`${BASE}/proxy/network/api/x`);
+  });
+
+  it('serialises an empty query to nothing', async () => {
+    const { calls, client: c } = stub(reply(200, '{}'));
+    await c.request('legacy', 'GET', '/x', { query: { a: undefined } });
+    expect(calls[0]?.url).toBe(`${BASE}/proxy/network/api/x`);
+  });
+
+  it('sends a falsy body (0, false, null) as JSON', async () => {
+    const { calls, client: c } = stub(reply(200, '{}'));
+    await c.request('legacy', 'POST', '/x', { body: null });
+    expect(calls[0]?.init.body).toBe('null');
+    expect(calls[0]?.init.headers['Content-Type']).toBe('application/json');
+  });
+
+  it('maps a pinned certificate mismatch, even wrapped in causes, to certificate-changed', async () => {
+    const mismatch = new PinnedCertificateMismatch('AA', 'BB');
+    const wrapped = new TypeError('fetch failed', { cause: new Error('mid', { cause: mismatch }) });
+    const { client: c } = stub(() => Promise.reject(wrapped));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('certificate-changed');
+    expect(error.status).toBeUndefined();
+    expect(error.detail).toBe('console certificate changed: expected AA, got BB');
+  });
+
+  it('reports the root cause message of a wrapped failure as unreachable', async () => {
+    const wrapped = new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') });
+    const { client: c } = stub(() => Promise.reject(wrapped));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('unreachable');
+    expect(error.detail).toBe('connect ECONNREFUSED');
+  });
+
+  it('stringifies a non-Error rejection as unreachable', async () => {
+    const { client: c } = stub(() => Promise.reject('boom' as unknown as Error));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('unreachable');
+    expect(error.detail).toBe('boom');
+  });
+
+  it('treats a failure while reading the body like a failed fetch', async () => {
+    const response: FetchResponse = {
+      ...reply(200, ''),
+      text: () => Promise.reject(new Error('body broke')),
+    };
+    const { client: c } = stub(response);
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('unreachable');
+    expect(error.detail).toBe('body broke');
+  });
+
+  it('redacts both keys from unreachable and status details', async () => {
+    const { client: c } = stub(() => Promise.reject(new Error(`bad ${KEY} and ${SM_KEY}`)));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.detail).toBe('bad [redacted] and [redacted]');
+    const { client: c2 } = stub(reply(500, `echo ${SM_KEY}`));
+    const error2 = await failure(c2.request('sitemanager', 'GET', '/v1/x'));
+    expect(error2.detail).toBe('echo [redacted]');
+  });
+
+  it('does not redact an absent Site Manager key or empty secrets', async () => {
+    const bare = createUnifiHttpClient(config({ siteManagerApiKey: undefined }), {
+      fetch: () => Promise.reject(new Error('plain')),
+    });
+    const error = await failure(bare.request('official', 'GET', '/v1/x'));
+    expect(error.detail).toBe('plain');
+  });
+
+  it('reports a timeout that fires while the body is being read', async () => {
+    let signal: AbortSignal | undefined;
+    const fetch: FetchFn = (_url, init) => {
+      signal = init.signal;
+      return Promise.resolve({
+        ...reply(200, ''),
+        text: () =>
+          new Promise<string>((_res, rej) => {
+            init.signal.addEventListener('abort', () => rej(new Error('aborted')));
+          }),
+      });
+    };
+    const c = createUnifiHttpClient(config(), { fetch, timeoutMs: 20 });
+    const error = await failure(c.request('sitemanager', 'GET', '/v1/x'));
+    expect(error.kind).toBe('timeout');
+    expect(error.detail).toBe('no answer from Site Manager after 0.02 s');
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('does not abort after a completed request', async () => {
+    const { calls, client: c } = stub(reply(200, '{}'));
+    await c.request('official', 'GET', '/v1/x');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(calls[0]?.init.signal.aborted).toBe(false);
+  });
+
+  it.each([
+    [299, 'status'],
+    [300, 'endpoint-changed'],
+    [399, 'endpoint-changed'],
+    [400, 'status'],
+  ])('classifies HTTP %i as %s', async (code, kind) => {
+    const { client: c } = stub(reply(code, '{"message":"m"}', { location: '/next' }));
+    if (code === 299) {
+      await expect(c.request('official', 'GET', '/v1/x')).resolves.toEqual({ message: 'm' });
+      return;
+    }
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe(kind);
+    expect(error.status).toBe(code);
+  });
+
+  it('names only the origin of a relative redirect, resolved against the request', async () => {
+    const { client: c } = stub(reply(301, '', { location: '/login?token=abc' }));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.detail).toBe(`unexpected redirect to ${BASE}`);
+  });
+
+  it('gives a bare message for a redirect with no or unparsable location', async () => {
+    const none = stub(reply(302, ''));
+    expect((await failure(none.client.request('official', 'GET', '/v1/x'))).detail).toBe(
+      'unexpected redirect',
+    );
+    const bad = stub(reply(302, '', { location: 'http://[bad' }));
+    expect((await failure(bad.client.request('official', 'GET', '/v1/x'))).detail).toBe(
+      'unexpected redirect',
+    );
+  });
+
+  it('checks the redirect before the body is parsed', async () => {
+    const { client: c } = stub(
+      reply(307, '{"code":"api.firewall.zone-based-firewall-not-configured"}'),
+    );
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('endpoint-changed');
+  });
+
+  it('describes 5xx and 4xx with an empty body', async () => {
+    const a = stub(reply(503, '  '));
+    expect((await failure(a.client.request('official', 'GET', '/v1/x'))).detail).toBe(
+      'server error with no response body',
+    );
+    const b = stub(reply(404, ''));
+    expect((await failure(b.client.request('official', 'GET', '/v1/x'))).detail).toBe(
+      'no response body',
+    );
+  });
+
+  it('401 on Site Manager names the Site Manager key', async () => {
+    const { client: c } = stub(reply(401, ''));
+    const error = await failure(c.request('sitemanager', 'GET', '/v1/x'));
+    expect(error.detail).toBe(
+      'Site Manager rejected UNIFI_SITE_MANAGER_API_KEY; check the key still exists',
+    );
+  });
+
+  it('falls back to raw text for a non-JSON error body and truncates it', async () => {
+    const long = 'x'.repeat(250);
+    const { client: c } = stub(reply(502, `<html>${long}</html>`));
+    const error = await failure(c.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('status');
+    expect(error.detail).toBe(`${`<html>${long}`.slice(0, 200)}...`);
+  });
+
+  it('prefers message, then error, then meta.msg, and ignores empty or non-string ones', async () => {
+    const cases: [unknown, string][] = [
+      [{ message: 'm', error: 'e' }, 'm'],
+      [{ error: 'e' }, 'e'],
+      [{ meta: { msg: 'mm' } }, 'mm'],
+      [{ message: '' }, '{"message":""}'],
+      [{ message: 5 }, '{"message":5}'],
+    ];
+    for (const [body, expected] of cases) {
+      const { client: c } = stub(reply(400, JSON.stringify(body)));
+      expect((await failure(c.request('legacy', 'GET', '/x'))).detail).toBe(expected);
+    }
+  });
+
+  it('only treats a 400 with the ZBF code as zbf-disabled', async () => {
+    const code = '{"code":"api.firewall.zone-based-firewall-not-configured"}';
+    const other = stub(reply(409, code));
+    expect((await failure(other.client.request('official', 'GET', '/v1/x'))).kind).toBe('status');
+    const wrong = stub(reply(400, '{"code":"other"}'));
+    expect((await failure(wrong.client.request('official', 'GET', '/v1/x'))).kind).toBe('status');
+    const arr = stub(reply(400, '[1]'));
+    expect((await failure(arr.client.request('official', 'GET', '/v1/x'))).kind).toBe('status');
+    const nul = stub(reply(400, 'null'));
+    expect((await failure(nul.client.request('official', 'GET', '/v1/x'))).kind).toBe('status');
+  });
+
+  it('returns parsed falsy JSON values and rejects a 200 with JSON-unparsable text', async () => {
+    const zero = stub(reply(200, '0'));
+    await expect(zero.client.request('official', 'GET', '/v1/x')).resolves.toBe(0);
+    const nul = stub(reply(200, 'null'));
+    await expect(nul.client.request('official', 'GET', '/v1/x')).resolves.toBeNull();
+    const bad = stub(reply(200, 'nope'));
+    const error = await failure(bad.client.request('official', 'GET', '/v1/x'));
+    expect(error.kind).toBe('endpoint-changed');
+    expect(error.status).toBe(200);
+    expect(error.detail).toBe('response was not valid JSON: nope');
+  });
+
+  it('throws a plain Error, not a UnifiApiError, for unconfigured Site Manager before fetching', async () => {
+    const calls: string[] = [];
+    const c = createUnifiHttpClient(config({ siteManagerApiKey: undefined }), {
+      fetch: (url) => {
+        calls.push(url);
+        return Promise.resolve(reply(200, '{}'));
+      },
+    });
+    const error = await c.request('sitemanager', 'GET', '/v1/x').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(UnifiApiError);
+    expect(calls).toEqual([]);
   });
 });
