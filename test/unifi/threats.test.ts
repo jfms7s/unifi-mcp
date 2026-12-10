@@ -232,6 +232,62 @@ describe('summariseThreats on synthetic entries', () => {
     expect(cut.groups.reduce((n, g) => n + g.count, 0) + (cut.tail?.events ?? 0)).toBe(log.length);
   });
 
+  it('names the LAN side of a known-client event: client, then address, then "unknown client"', () => {
+    const ip = (a: string) => ({ id: a, name: a });
+    const s = summary({}, [
+      entry('k1', 'X_KNOWN_DESTINATION_CLIENT', {
+        DST_CLIENT: { id: '02:00:00:00:00:01', name: 'laptop' },
+        DST_IP: ip('192.0.2.50'),
+        SRC_IP: ip('198.51.100.1'),
+      }),
+      entry('k2', 'X_KNOWN_DESTINATION_CLIENT', { SRC_IP: ip('198.51.100.1') }),
+      entry('k3', 'X_KNOWN_SOURCE_CLIENT', {
+        SRC_CLIENT: { id: '02:00:00:00:00:02', name: '' },
+        DST_IP: ip('198.51.100.2'),
+      }),
+      entry('k4', 'X_KNOWN_SOURCE_CLIENT', { SRC_IP: ip('192.0.2.60') }),
+      entry('k5', 'OTHER_KEY', { DST_IP: ip('203.0.113.5') }),
+    ]);
+    expect(
+      s.groups.map((g) => [g.direction, g.lanSide, g.topRemotes.map((r) => r.ip)]).sort(),
+    ).toEqual([
+      ['inbound', 'laptop', ['198.51.100.1']],
+      ['inbound', 'unknown client', ['198.51.100.1']],
+      ['other', 'OTHER_KEY', ['203.0.113.5']],
+      ['outbound', '02:00:00:00:00:02', ['198.51.100.2']],
+      ['outbound', '192.0.2.60', []],
+    ]);
+  });
+
+  it('a block names its LAN client without a known-client lookup, or only the trigger', () => {
+    const ip = (a: string) => ({ id: a, name: a });
+    const s = summary({}, [
+      entry('c1', 'TRAFFIC_BLOCKED', {
+        TRIGGER: { id: 't1', name: 'Rule' },
+        DST_IP: ip('192.168.1.9'),
+        DST_CLIENT: { id: 'x', name: 'tv' },
+        SRC_IP: ip('198.51.100.1'),
+      }),
+      entry('c2', 'TRAFFIC_BLOCKED', {
+        TRIGGER: { id: 't1', name: 'Rule' },
+        SRC_IP: ip('10.1.1.1'),
+        SRC_CLIENT: { id: 'y', name: 'cam' },
+        DST_IP: ip('203.0.113.1'),
+      }),
+      entry('c3', 'TRAFFIC_BLOCKED', {
+        TRIGGER: { id: 't1', name: 'Rule' },
+        DST_CLIENT: { id: 'z', name: 'nas' },
+      }),
+      entry('c4', 'TRAFFIC_BLOCKED', { SRC_IP: ip('1.1.1.1'), DST_IP: ip('198.51.100.1') }),
+    ]);
+    expect(s.groups.map((g) => g.lanSide).sort()).toEqual([
+      'Rule -> nas',
+      'Rule -> tv (192.168.1.9)',
+      'Rule, outbound from cam (10.1.1.1)',
+      'firewall -> 198.51.100.1',
+    ]);
+  });
+
   it('CGNAT, link-local and IPv6 ULA / link-local addresses count as the LAN side', () => {
     const ip = (a: string) => ({ id: a, name: a });
     const out = (id: string, src: string) =>
