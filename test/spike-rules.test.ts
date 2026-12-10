@@ -65,6 +65,33 @@ describe('spike client choice', () => {
   });
 });
 
+describe('spike client choice: boundaries', () => {
+  it('counts tx and rx together against the idle limit, and treats missing counters as zero', () => {
+    expect(ok(light({ tx_bytes: 2_500_000, rx_bytes: 2_499_999 }))).toBe(true);
+    expect(ok(light({ tx_bytes: 2_500_000, rx_bytes: 2_500_000 }))).toBe(false);
+    expect(ok(light({ tx_bytes: undefined, rx_bytes: 5_000_001 }))).toBe(false);
+    expect(ok(light({ tx_bytes: undefined, rx_bytes: undefined }))).toBe(true);
+  });
+  it('matches the light and exclusion words in hostname, name or oui', () => {
+    const plain = { hostname: undefined, oui: undefined };
+    expect(ok(light({ ...plain, name: 'Desk lamp' }))).toBe(true);
+    expect(ok(light({ ...plain, oui: 'Bulb Co' }))).toBe(true);
+    expect(ok(light({ ...plain, name: 'thing' }))).toBe(false);
+    expect(ok(light({ oui: 'Samsung' }))).toBe(false);
+    expect(ok(light({ hostname: undefined, name: 'Lamp', oui: 'Gas' }))).toBe(false);
+  });
+  it('accepts blocked:false and requires a guest flag of exactly true off the safe networks', () => {
+    expect(ok(light({ blocked: false }))).toBe(true);
+    expect(ok(light({ network: 'Other', is_guest: false }))).toBe(false);
+    expect(ok(light({ network: '', is_guest: undefined }))).toBe(false);
+  });
+  it('rejects the cluster subnet only on all three leading octets', () => {
+    expect(ok(light({ ip: '192.168.1.45' }))).toBe(true);
+    expect(ok(light({ ip: '10.168.0.45' }))).toBe(true);
+    expect(ok(light({ ip: '192.168.0.255' }))).toBe(false);
+  });
+});
+
 describe('spike unblock verification', () => {
   it('only a definite blocked:false counts as unblocked', () => {
     expect(isVerifiedUnblocked(false)).toBe(true);
