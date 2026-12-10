@@ -184,22 +184,24 @@ function isDocumentationIp(ip: string): boolean {
   return /^(?:203\.0\.113|198\.51\.100|192\.0\.2)\.|^198\.1[89]\./.test(ip);
 }
 
+/** Private, loopback, link-local and shared ranges as [first octet, lowest second, highest second]. */
+const SPECIAL_IPV4_RANGES: readonly (readonly [number, number, number])[] = [
+  [0, 0, 255],
+  [10, 0, 255],
+  [127, 0, 255],
+  [100, 64, 127],
+  [169, 254, 254],
+  [172, 16, 31],
+  [192, 168, 168],
+];
+
 function isPrivateOrSpecialIpv4(ip: string): boolean {
   const octets = ip.split('.').map(Number);
   if (octets.some((o) => o > 255)) return true; // not an address at all
   const [a, b] = octets as [number, number, number, number];
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 || // multicast, reserved, broadcast and netmasks
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    WELL_KNOWN_IPS.has(ip) ||
-    isDocumentationIp(ip)
-  );
+  if (a >= 224) return true; // multicast, reserved, broadcast and netmasks
+  const inRange = SPECIAL_IPV4_RANGES.some(([first, lo, hi]) => a === first && b >= lo && b <= hi);
+  return inRange || WELL_KNOWN_IPS.has(ip) || isDocumentationIp(ip);
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -255,6 +257,26 @@ function realMacOf(record: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+const has = (record: Record<string, unknown>, ...keys: string[]) => keys.some((k) => k in record);
+
+function isConsoleRecord(record: Record<string, unknown>, type: string): boolean {
+  return has(record, 'ubnt_device_type', 'hardware') || CONSOLE_TYPES.has(type);
+}
+
+function isSsidRecord(record: Record<string, unknown>): boolean {
+  return has(record, 'x_passphrase', 'securityConfiguration', 'wpa_mode', 'essid');
+}
+
+function isDeviceRecord(record: Record<string, unknown>, type: string): boolean {
+  const hasMac = has(record, 'mac', 'macAddress');
+  const modelWithId = has(record, 'model') && (hasMac || has(record, 'serial', 'id'));
+  return (
+    modelWithId ||
+    has(record, 'firmwareVersion', 'model_name') ||
+    (hasMac && DEVICE_TYPES.has(type))
+  );
+}
+
 /** What kind of thing an object is, judged by its own fields and the key it sits under. */
 function objectKind(
   record: Record<string, unknown>,
@@ -263,23 +285,12 @@ function objectKind(
   const fromParam = parentKey === undefined ? undefined : PARAM_KINDS[parentKey];
   if (fromParam) return fromParam;
   if (parentKey === 'hardware') return undefined; // the product, not this unit
-  const has = (key: string) => key in record;
   const type = typeof record.type === 'string' ? record.type.toLowerCase() : '';
   // The console itself: sysinfo, Site Manager's reportedState, a gateway in the device list.
-  if (has('ubnt_device_type') || has('hardware') || CONSOLE_TYPES.has(type)) return 'console';
-  if (has('x_passphrase') || has('securityConfiguration') || has('wpa_mode') || has('essid')) {
-    return 'ssid';
-  }
-  const hasMac = has('mac') || has('macAddress');
-  if (
-    (has('model') && (hasMac || has('serial') || has('id'))) ||
-    has('firmwareVersion') ||
-    has('model_name') ||
-    (hasMac && DEVICE_TYPES.has(type))
-  ) {
-    return 'device';
-  }
-  if (hasMac || has('oui') || has('hostname')) return 'client';
+  if (isConsoleRecord(record, type)) return 'console';
+  if (isSsidRecord(record)) return 'ssid';
+  if (isDeviceRecord(record, type)) return 'device';
+  if (has(record, 'mac', 'macAddress', 'oui', 'hostname')) return 'client';
   return undefined;
 }
 
@@ -291,63 +302,77 @@ function baseName(name: string, realMac: string | undefined): string {
   return port ? port[1]! : name;
 }
 
+function learnConsoleName(map: ScrubMap, trimmed: string): void {
+  // Overrides an earlier guess (a gateway in the device list looks like any device).
+  if (!trimmed || trimmed === CONSOLE_NAME || /^Gateway CGU \d+$/.test(trimmed)) return;
+  const known = map.names.get(trimmed);
+  if (known === CONSOLE_NAME || known?.startsWith(`${CONSOLE_NAME} `)) return;
+  map.nameCounts.console += 1;
+  const n = map.nameCounts.console;
+  map.names.set(trimmed, n === 1 ? CONSOLE_NAME : `${CONSOLE_NAME} ${n}`);
+}
+
+function isUnlearnableName(map: ScrubMap, trimmed: string): boolean {
+  if (!trimmed || ALLOWED_NAMES.has(trimmed) || isFakeName(trimmed) || map.names.has(trimmed)) {
+    return true;
+  }
+  // An address standing in for a name: the address rules handle it.
+  return HAS_MAC_RE.test(trimmed) || /^[\d.:/]+$/.test(trimmed);
+}
+
 function learnName(map: ScrubMap, name: string, kind: NameKind): void {
   const trimmed = name.trim();
   if (kind === 'console') {
-    // Overrides an earlier guess (a gateway in the device list looks like any device).
-    if (!trimmed || trimmed === CONSOLE_NAME || /^Gateway CGU \d+$/.test(trimmed)) return;
-    const known = map.names.get(trimmed);
-    if (known === CONSOLE_NAME || known?.startsWith(`${CONSOLE_NAME} `)) return;
-    map.nameCounts.console += 1;
-    const n = map.nameCounts.console;
-    map.names.set(trimmed, n === 1 ? CONSOLE_NAME : `${CONSOLE_NAME} ${n}`);
+    learnConsoleName(map, trimmed);
     return;
   }
-  if (!trimmed || ALLOWED_NAMES.has(trimmed) || isFakeName(trimmed) || map.names.has(trimmed))
-    return;
-  // An address standing in for a name: the address rules handle it.
-  if (HAS_MAC_RE.test(trimmed) || /^[\d.:/]+$/.test(trimmed)) return;
+  if (isUnlearnableName(map, trimmed)) return;
   map.nameCounts[kind] += 1;
   map.names.set(trimmed, `${kind}-${map.nameCounts[kind]}`);
+}
+
+/** An official-API site ({id, internalReference, name}): its id names the owner's console. */
+function learnSiteId(record: Record<string, unknown>, map: ScrubMap): void {
+  const siteId = record.id;
+  if (typeof record.internalReference !== 'string') return;
+  if (typeof siteId !== 'string' || !UUID_RE.test(siteId)) return;
+  if (!siteId.startsWith(FAKE_UUID_PREFIX)) map.siteIds.add(siteId);
+  mapId(map, siteId);
+}
+
+/** The kind a string field's name is learned as, if the key says it holds a name at all. */
+function nameKindOf(key: string, kind: NameKind | undefined): NameKind | undefined {
+  const fixedKind = NAME_KEYS[key];
+  if (fixedKind) {
+    // A device's (or the console's) own hostname is a device name.
+    const isDevice = kind === 'device' || kind === 'console';
+    return isDevice && fixedKind === 'client' ? 'device' : fixedKind;
+  }
+  return kind && CONTEXT_NAME_KEYS.has(key) ? kind : undefined;
+}
+
+function learnRecord(
+  record: Record<string, unknown>,
+  map: ScrubMap,
+  parentKey: string | undefined,
+): void {
+  learnSiteId(record, map);
+  const kind = objectKind(record, parentKey);
+  const realMac = realMacOf(record);
+  for (const [key, child] of Object.entries(record)) {
+    const named = typeof child === 'string' ? nameKindOf(key, kind) : undefined;
+    if (named) learnName(map, baseName(child as string, realMac), named);
+    learnValue(child, map, key);
+  }
 }
 
 function learnValue(value: unknown, map: ScrubMap, parentKey: string | undefined): void {
   if (Array.isArray(value)) {
     for (const item of value) learnValue(item, map, parentKey);
-    return;
-  }
-  if (!value || typeof value !== 'object') {
-    if (typeof value === 'string') {
-      for (const mac of value.match(MAC_RE) ?? []) mapMac(map, mac);
-    }
-    return;
-  }
-  const record = value as Record<string, unknown>;
-  // An official-API site ({id, internalReference, name}): its id names the owner's console.
-  const siteId = record.id;
-  if (
-    typeof record.internalReference === 'string' &&
-    typeof siteId === 'string' &&
-    UUID_RE.test(siteId)
-  ) {
-    if (!siteId.startsWith(FAKE_UUID_PREFIX)) map.siteIds.add(siteId);
-    mapId(map, siteId);
-  }
-  const kind = objectKind(record, parentKey);
-  const realMac = realMacOf(record);
-  for (const [key, child] of Object.entries(record)) {
-    if (typeof child === 'string') {
-      const fixedKind = NAME_KEYS[key];
-      if (fixedKind) {
-        // A device's (or the console's) own hostname is a device name.
-        const isDevice = kind === 'device' || kind === 'console';
-        const named = isDevice && fixedKind === 'client' ? 'device' : fixedKind;
-        learnName(map, baseName(child, realMac), named);
-      } else if (kind && CONTEXT_NAME_KEYS.has(key)) {
-        learnName(map, baseName(child, realMac), kind);
-      }
-    }
-    learnValue(child, map, key);
+  } else if (typeof value === 'string') {
+    for (const mac of value.match(MAC_RE) ?? []) mapMac(map, mac);
+  } else if (value && typeof value === 'object') {
+    learnRecord(value as Record<string, unknown>, map, parentKey);
   }
 }
 
@@ -434,27 +459,41 @@ function compactMacPattern(map: ScrubMap): RegExp | undefined {
   return map.cache.compact;
 }
 
+function scrubIdField(text: string, map: ScrubMap): string {
+  if (COMPACT_MAC_RE.test(text) && map.macs.has(macKey(colonise(text)))) {
+    return replaceAddresses(text, map, true);
+  }
+  return mapId(map, text);
+}
+
+function scrubCompactMac(text: string, map: ScrubMap): string {
+  const fake = mapMac(map, colonise(text)).replace(/:/g, '');
+  return text === text.toUpperCase() ? fake.toUpperCase() : fake;
+}
+
+/** Fields whose key alone decides the value's fate; undefined when the key says nothing. */
+function scrubByKey(text: string, key: string, map: ScrubMap): string | undefined {
+  if (key !== 'key' && SECRET_KEY_RE.test(key)) return text ? REDACTED : text;
+  if (FREE_TEXT_KEY_RE.test(key)) return text ? REDACTED : text;
+  if (ID_KEY_RE.test(key) && text) return scrubIdField(text, map);
+  if (/mac/i.test(key) && COMPACT_MAC_RE.test(text)) return scrubCompactMac(text, map);
+  return undefined;
+}
+
 function scrubString(raw: string, key: string | undefined, map: ScrubMap): string {
   let text = raw;
   for (const id of map.siteIds) if (text.includes(id)) text = text.replaceAll(id, mapId(map, id));
-  if (key !== undefined && key !== 'key' && SECRET_KEY_RE.test(key)) return text ? REDACTED : text;
-  if (key !== undefined && FREE_TEXT_KEY_RE.test(key)) return text ? REDACTED : text;
-  if (key !== undefined && ID_KEY_RE.test(key) && text) {
-    if (COMPACT_MAC_RE.test(text) && map.macs.has(macKey(colonise(text)))) {
-      return replaceAddresses(text, map, true);
-    }
-    return mapId(map, text);
+  if (key !== undefined) {
+    const byKey = scrubByKey(text, key, map);
+    if (byKey !== undefined) return byKey;
   }
-  if (key !== undefined && /mac/i.test(key) && COMPACT_MAC_RE.test(text)) {
-    const fake = mapMac(map, colonise(text)).replace(/:/g, '');
-    return text === text.toUpperCase() ? fake.toUpperCase() : fake;
-  }
+  const isProduct = key !== undefined && PRODUCT_KEY_RE.test(key);
   // Whole learned names first: a hostname can embed a MAC the address rules would half-rewrite.
   const learned = map.names.get(text.trim());
-  if (learned && !(key !== undefined && PRODUCT_KEY_RE.test(key))) return learned;
+  if (learned && !isProduct) return learned;
   const versionLike = key !== undefined && VERSION_KEY_RE.test(key);
   const addressed = replaceAddresses(text, map, versionLike);
-  return key !== undefined && PRODUCT_KEY_RE.test(key) ? addressed : replaceNames(addressed, map);
+  return isProduct ? addressed : replaceNames(addressed, map);
 }
 
 /** A name with UniFi's " xx:yy" MAC tail: the base and the tail are mapped apart. */
@@ -463,6 +502,68 @@ function scrubTailedName(name: string, realMac: string, map: ScrubMap): string |
   if (!tail || !realMac.toLowerCase().endsWith(tail[2]!.toLowerCase())) return undefined;
   const base = replaceNames(replaceAddresses(tail[1]!, map, false), map);
   return `${base} ${mapMac(map, realMac).slice(-5)}`;
+}
+
+interface Flags {
+  readonly inSecret: boolean;
+  readonly inLocation: boolean;
+}
+
+/** An audit entry whose SECTION names a credential: its OBJECT's name is a partial one. */
+function isSecretObject(record: Record<string, unknown>): boolean {
+  const section = record.SECTION as { id?: unknown } | undefined;
+  return typeof section?.id === 'string' && SECRET_SECTION_RE.test(section.id);
+}
+
+/** The scrubbed form of a child that needs its own handling, or undefined to recurse normally. */
+function scrubSpecialChild(
+  record: Record<string, unknown>,
+  childKey: string,
+  child: unknown,
+  map: ScrubMap,
+  parentKey: string | undefined,
+): unknown {
+  const realMac = realMacOf(record);
+  if (typeof child === 'string' && realMac && CONTEXT_NAME_KEYS.has(childKey)) {
+    const tailed = scrubTailedName(child, realMac, map);
+    if (tailed !== undefined) return tailed;
+  }
+  if (typeof child === 'string' && childKey === 'id') {
+    if (parentKey !== undefined && ACCOUNT_PARAMS.has(parentKey)) return mapId(map, child);
+  }
+  return undefined;
+}
+
+function scrubObject(
+  record: Record<string, unknown>,
+  map: ScrubMap,
+  key: string | undefined,
+  flags: Flags,
+): Record<string, unknown> {
+  const secretObject = isSecretObject(record);
+  const out: Record<string, unknown> = {};
+  for (const [childKey, child] of Object.entries(record)) {
+    const special = scrubSpecialChild(record, childKey, child, map, key);
+    if (special !== undefined) {
+      out[childKey] = special;
+    } else if (secretObject && childKey === 'OBJECT' && child && typeof child === 'object') {
+      const object = { ...(child as Record<string, unknown>) };
+      if (typeof object.name === 'string') object.name = REDACTED;
+      out[childKey] = scrubValue(object, map, childKey, flags.inSecret, flags.inLocation);
+    } else {
+      out[childKey] = scrubChild(childKey, child, map, flags);
+    }
+  }
+  return out;
+}
+
+function scrubChild(childKey: string, child: unknown, map: ScrubMap, flags: Flags): unknown {
+  const secret = flags.inSecret || (childKey !== 'key' && SECRET_KEY_RE.test(childKey));
+  if (secret && typeof child === 'number' && !flags.inSecret && !childKey.startsWith('x_')) {
+    return child; // an interval or a count (group_rekey), not a secret
+  }
+  const location = flags.inLocation || LOCATION_KEY_RE.test(childKey);
+  return scrubValue(child, map, childKey, secret, location);
 }
 
 function scrubValue(
@@ -476,44 +577,21 @@ function scrubValue(
     return value.map((item) => scrubValue(item, map, key, inSecret, inLocation));
   }
   if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const realMac = realMacOf(record);
-    const accountParam = key !== undefined && ACCOUNT_PARAMS.has(key);
-    const section = record.SECTION as { id?: unknown } | undefined;
-    const secretObject = typeof section?.id === 'string' && SECRET_SECTION_RE.test(section.id);
-    const out: Record<string, unknown> = {};
-    for (const [childKey, child] of Object.entries(record)) {
-      if (typeof child === 'string' && realMac && CONTEXT_NAME_KEYS.has(childKey)) {
-        const tailed = scrubTailedName(child, realMac, map);
-        if (tailed !== undefined) {
-          out[childKey] = tailed;
-          continue;
-        }
-      }
-      if (secretObject && childKey === 'OBJECT' && child && typeof child === 'object') {
-        const object = { ...(child as Record<string, unknown>) };
-        if (typeof object.name === 'string') object.name = REDACTED;
-        out[childKey] = scrubValue(object, map, childKey, inSecret, inLocation);
-        continue;
-      }
-      if (accountParam && childKey === 'id' && typeof child === 'string') {
-        out[childKey] = mapId(map, child);
-        continue;
-      }
-      const secret = inSecret || (childKey !== 'key' && SECRET_KEY_RE.test(childKey));
-      if (secret && typeof child === 'number' && !inSecret && !childKey.startsWith('x_')) {
-        out[childKey] = child; // an interval or a count (group_rekey), not a secret
-        continue;
-      }
-      const location = inLocation || LOCATION_KEY_RE.test(childKey);
-      out[childKey] = scrubValue(child, map, childKey, secret, location);
-    }
-    return out;
+    return scrubObject(value as Record<string, unknown>, map, key, { inSecret, inLocation });
   }
-  if (inLocation && typeof value === 'number') return 0;
-  if (typeof value === 'number' && inSecret) return REDACTED;
+  return scrubScalar(value, map, key, { inSecret, inLocation });
+}
+
+function scrubScalar(
+  value: unknown,
+  map: ScrubMap,
+  key: string | undefined,
+  flags: Flags,
+): unknown {
+  if (flags.inLocation && typeof value === 'number') return 0;
+  if (typeof value === 'number' && flags.inSecret) return REDACTED;
   if (typeof value !== 'string') return value;
-  if (inSecret || inLocation) return value ? REDACTED : value;
+  if (flags.inSecret || flags.inLocation) return value ? REDACTED : value;
   return scrubString(value, key, map);
 }
 

@@ -37,11 +37,17 @@ export function withNetwork(stations: Station[], names: Map<string, string>): Ca
   }));
 }
 
-export function isSafeTarget({ station: s, network }: Candidate): boolean {
+function hasSafeAddress(s: Station): boolean {
   const octets = parseIpv4(s.ip);
-  if (!octets || inPiCluster(octets) || s.ip === DESKTOP_IP) return false;
+  return octets !== undefined && !inPiCluster(octets) && s.ip !== DESKTOP_IP;
+}
+
+function onSafeNetwork(s: Station, network: string): boolean {
   if (network === PROTECTED_NETWORK) return false;
-  if (!(SAFE_NETWORKS.has(network) || s.is_guest === true)) return false;
+  return SAFE_NETWORKS.has(network) || s.is_guest === true;
+}
+
+function isIdleLight(s: Station): boolean {
   const text = `${s.hostname ?? ''} ${s.name ?? ''} ${s.oui ?? ''}`;
   return (
     !s.is_wired &&
@@ -50,6 +56,10 @@ export function isSafeTarget({ station: s, network }: Candidate): boolean {
     (s.tx_bytes ?? 0) + (s.rx_bytes ?? 0) < IDLE_BYTES_LIMIT &&
     s.blocked !== true
   );
+}
+
+export function isSafeTarget({ station: s, network }: Candidate): boolean {
+  return hasSafeAddress(s) && onSafeNetwork(s, network) && isIdleLight(s);
 }
 
 export function pickClient(candidates: Candidate[]): Candidate | undefined {
