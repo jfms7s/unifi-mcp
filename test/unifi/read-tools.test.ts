@@ -253,6 +253,40 @@ describe('unifi_list_devices / unifi_get_device', () => {
     expect(bare.note).toMatch(/uplink, port and radio summary unavailable/);
   });
 
+  it('names an unknown parent, a missing port, a gateway by type, and omits an unplaced uplink', async () => {
+    const { deps, call } = setup();
+    const links = await deps.legacy.devices('default');
+    const mac = (n: string) => `02:00:00:00:00:0${n}`;
+    const pick = (n: string) => links.find((d) => d.mac === mac(n))!;
+    const unplaced = { uplinkMac: undefined, uplinkPort: undefined, lastUplinkMac: undefined };
+    deps.legacy.devices = async () => [
+      { ...pick('1'), type: 'uap', ...unplaced, lastUplinkPort: undefined },
+      {
+        ...pick('2'),
+        uplinkMac: '02:00:00:00:00:99',
+        uplinkPort: undefined,
+        lastUplinkMac: undefined,
+      },
+      { ...pick('3'), type: 'udm', ...unplaced },
+      {
+        ...pick('4'),
+        ...unplaced,
+        lastUplinkMac: '02:00:00:00:00:99',
+        lastUplinkPort: undefined,
+      },
+    ];
+    const result = (await call('unifi_list_devices')) as { devices: Row[] };
+    const byName = (name: string) => result.devices.find((d) => d.name === name)!;
+    expect(byName('device-2').uplink).toBe('an unknown device port ?');
+    expect(byName('device-3').uplink).toBe('WAN');
+    expect(byName('device-4').uplink).toBe('an unknown device port ? (last seen)');
+    expect(byName('Gateway CGU').uplink).toBe('WAN');
+
+    deps.legacy.devices = async () => [{ ...pick('3'), type: 'uap', ...unplaced }];
+    const bare = (await call('unifi_list_devices')) as { devices: Row[] };
+    expect(bare.devices.find((d) => d.name === 'device-3')).not.toHaveProperty('uplink');
+  });
+
   it('finds a device by name, MAC, IP or id', async () => {
     const { call } = setup();
     for (const device of ['Gateway CGU', '02:00:00:00:00:01', '192.168.1.162']) {
@@ -355,6 +389,42 @@ describe('unifi_list_clients', () => {
       blocked: true,
       connected: false,
     });
+  });
+
+  it('filters by network id as well as name', async () => {
+    const { deps, call } = setup();
+    const known = await deps.legacy.knownClients('default');
+    const iot = known.find((c) => c.connected && c.networkId !== undefined)!;
+    const byId = (await call('unifi_list_clients', { network: iot.networkId })) as {
+      total: number;
+    };
+    expect(byId.total).toBe(
+      known.filter((c) => c.connected && c.networkId === iot.networkId).length,
+    );
+    expect(byId.total).toBeGreaterThan(0);
+    const none = (await call('unifi_list_clients', { network: 'no-such-net' })) as {
+      total: number;
+    };
+    expect(none.total).toBe(0);
+  });
+
+  it('filters by uplink AP or switch name, or by its MAC', async () => {
+    const { deps, call } = setup();
+    const stations = await deps.legacy.stations('default');
+    const total = async (args: Record<string, unknown>) =>
+      ((await call('unifi_list_clients', args)) as { total: number }).total;
+    const wireless = stations.find((s) => s.ap_mac !== undefined)!;
+    const wired = stations.find((s) => s.sw_mac !== undefined)!;
+    const named = stations.find((s) => s.last_uplink_name)!;
+    const countWith = (pred: (s: (typeof stations)[number]) => boolean) =>
+      stations.filter(pred).length;
+    expect(await total({ ap: wireless.ap_mac })).toBeGreaterThanOrEqual(1);
+    expect(await total({ ap: wireless.ap_mac!.toUpperCase() })).toBe(
+      countWith((s) => s.ap_mac === wireless.ap_mac || s.sw_mac === wireless.ap_mac),
+    );
+    expect(await total({ ap: wired.sw_mac })).toBeGreaterThanOrEqual(1);
+    expect(await total({ ap: named.last_uplink_name })).toBeGreaterThanOrEqual(1);
+    expect(await total({ ap: 'no-such-device' })).toBe(0);
   });
 
   it('keeps clients first seen since a span or date', async () => {

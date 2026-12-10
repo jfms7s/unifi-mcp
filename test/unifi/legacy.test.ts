@@ -260,6 +260,61 @@ describe('legacy API maps rows for tools', () => {
     ]);
   });
 
+  it('knownClients falls back through each address and name source, skipping empty strings', async () => {
+    server.use(
+      http.get(`${LEGACY}/rest/user`, () =>
+        HttpResponse.json({
+          meta: { rc: 'ok' },
+          data: [
+            { _id: 'a', mac: 'aa:11', name: '', hostname: '', last_ip: '', fixed_ip: '192.0.2.4' },
+            { _id: 'b', mac: 'aa:12', hostname: 'host-b', last_ip: '192.0.2.3' },
+            { _id: 'c', mac: 'aa:13', last_connection_network_id: 'net-old' },
+            { _id: 'd', mac: 'aa:14', is_wired: true },
+            { _id: 'e', mac: 'aa:15' },
+            { _id: 'f', mac: 'aa:16' },
+          ],
+        }),
+      ),
+      http.get(`${LEGACY}/stat/sta`, () =>
+        HttpResponse.json({
+          meta: { rc: 'ok' },
+          data: [
+            {
+              mac: 'aa:13',
+              is_wired: false,
+              ip: '',
+              last_ip: '192.0.2.2',
+              name: 'sta-name',
+              network_id: '',
+            },
+            {
+              mac: 'aa:14',
+              is_wired: true,
+              hostname: 'sta-host',
+              sw_mac: '',
+              ap_mac: 'aa:ff',
+              sw_port: 3,
+            },
+            { mac: 'aa:15', is_wired: true, hostname: '', sw_mac: 'aa:ee', sw_port: 4 },
+            { mac: 'aa:16', is_wired: false, ip: '192.0.2.1' },
+          ],
+        }),
+      ),
+    );
+    const known = await legacy().knownClients(REF);
+    const by = (mac: string) => known.find((c) => c.mac === mac)!;
+    expect(by('aa:11')).toMatchObject({ ip: '192.0.2.4', name: 'aa:11', networkId: undefined });
+    expect(by('aa:12')).toMatchObject({ ip: '192.0.2.3', name: 'host-b' });
+    expect(by('aa:13')).toMatchObject({
+      ip: '192.0.2.2',
+      name: 'sta-name',
+      networkId: 'net-old',
+    });
+    expect(by('aa:14')).toMatchObject({ name: 'sta-host', uplinkMac: 'aa:ff', uplinkPort: 3 });
+    expect(by('aa:15')).toMatchObject({ name: 'aa:15', uplinkMac: 'aa:ee', uplinkPort: 4 });
+    expect(by('aa:16')).toMatchObject({ ip: '192.0.2.1' });
+  });
+
   it('knownClients places an offline client where rest/user last saw it (R15)', async () => {
     server.use(
       http.get(`${LEGACY}/rest/user`, () =>
