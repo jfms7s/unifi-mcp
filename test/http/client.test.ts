@@ -10,6 +10,7 @@ import {
 } from '../../src/http/client.js';
 import { UnifiApiError } from '../../src/http/errors.js';
 import { PinnedCertificateMismatch } from '../../src/http/tls.js';
+import { viaMsw } from '../unifi/helpers.js';
 
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
@@ -20,18 +21,6 @@ const KEY = 'console-secret-key';
 const SM_KEY = 'site-manager-secret-key';
 const BASE = 'https://console.test';
 const FP = 'AB:'.repeat(31) + 'CD';
-
-// msw intercepts globalThis.fetch, not undici's own fetch. The pinned
-// dispatcher is undici 7's and means nothing to Node's bundled fetch, so it is
-// dropped here; test/http/tls.test.ts covers it against a real TLS server.
-const viaMsw: FetchFn = (url, init) =>
-  globalThis.fetch(url, {
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-    signal: init.signal,
-    redirect: init.redirect,
-  });
 
 function config(overrides: Partial<UnifiMcpConfig> = {}): UnifiMcpConfig {
   return {

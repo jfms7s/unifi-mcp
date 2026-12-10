@@ -53,6 +53,36 @@ const existing = (...values: string[]): ConsoleOptions => ({
 const LISTS = `${OFFICIAL_SITE}/traffic-matching-lists`;
 const POLICIES = `${OFFICIAL_SITE}/firewall/policies`;
 
+const withPolicies = (inb: Record<string, unknown>, out: Record<string, unknown> = outbound) => ({
+  fixtures: {
+    'official-traffic-matching-lists': trafficLists(list('198.51.100.1')),
+    'official-firewall-policies': policies(inb, out),
+  },
+});
+
+/** The one PUT that leaves the blocklist holding exactly these IPs. */
+const putList = (...ips: string[]): Write => ({
+  method: 'PUT',
+  path: `${LISTS}/${LIST_ID}`,
+  body: {
+    name: 'unifi-mcp blocklist',
+    type: 'IPV4_ADDRESSES',
+    items: ips.map((value) => ({ type: 'IP_ADDRESS', value })),
+  },
+});
+
+/** Block and unblock both refuse with `message` and send nothing. */
+const refused = async (opts: ConsoleOptions, message: string) => {
+  for (const [name, args] of [
+    ['unifi_block_ip', { ip: '198.51.100.7', confirm: true }],
+    ['unifi_unblock_ip', { ip: '198.51.100.1', confirm: true }],
+  ] as const) {
+    const { call, writes } = setup(opts);
+    await expect(call(name, args), name).rejects.toThrow(message);
+    expect(writes, name).toEqual([]);
+  }
+};
+
 /** Answers each create with an id of its own, so the policies can be checked against the list's. */
 const ids = {
   officialReply: (w: Write) =>
@@ -159,20 +189,7 @@ describe('unifi_block_ip once the blocklist exists', () => {
   it('is easy: one PUT of the list with the IP appended', async () => {
     const { call, writes } = setup(existing('198.51.100.1'));
     const out = await call('unifi_block_ip', { ip: '198.51.100.7' });
-    expect(writes).toEqual([
-      {
-        method: 'PUT',
-        path: `${LISTS}/${LIST_ID}`,
-        body: {
-          name: 'unifi-mcp blocklist',
-          type: 'IPV4_ADDRESSES',
-          items: [
-            { type: 'IP_ADDRESS', value: '198.51.100.1' },
-            { type: 'IP_ADDRESS', value: '198.51.100.7' },
-          ],
-        },
-      },
-    ]);
+    expect(writes).toEqual([putList('198.51.100.1', '198.51.100.7')]);
     expect(out).toEqual({ changed: 'blocked', ip: '198.51.100.7', blocklist: 2 });
   });
 
@@ -222,17 +239,7 @@ describe('unifi_unblock_ip', () => {
   it('removes the IP with one PUT', async () => {
     const { call, writes } = setup(existing('198.51.100.1', '198.51.100.7'));
     const out = await call('unifi_unblock_ip', { ip: '198.51.100.7' });
-    expect(writes).toEqual([
-      {
-        method: 'PUT',
-        path: `${LISTS}/${LIST_ID}`,
-        body: {
-          name: 'unifi-mcp blocklist',
-          type: 'IPV4_ADDRESSES',
-          items: [{ type: 'IP_ADDRESS', value: '198.51.100.1' }],
-        },
-      },
-    ]);
+    expect(writes).toEqual([putList('198.51.100.1')]);
     expect(out).toEqual({ changed: 'unblocked', ip: '198.51.100.7', blocklist: 1 });
   });
 
@@ -369,12 +376,6 @@ describe('blocklist tools through the MCP SDK', () => {
 });
 
 describe('the blocklist objects must be wired as unifi-mcp made them, not just named so', () => {
-  const withPolicies = (inb: Record<string, unknown>, out: Record<string, unknown> = outbound) => ({
-    fixtures: {
-      'official-traffic-matching-lists': trafficLists(list('198.51.100.1')),
-      'official-firewall-policies': policies(inb, out),
-    },
-  });
   const otherList = {
     ...listFilter,
     ipAddressFilter: { ...listFilter.ipAddressFilter, trafficMatchingListId: 'some-other-list' },
@@ -415,16 +416,10 @@ describe('the blocklist objects must be wired as unifi-mcp made them, not just n
       'does not match on the "unifi-mcp blocklist" in its source',
     ],
   ])('an inbound policy with %s is refused, by name and reason', async (_, inb, why) => {
-    for (const [name, args] of [
-      ['unifi_block_ip', { ip: '198.51.100.7', confirm: true }],
-      ['unifi_unblock_ip', { ip: '198.51.100.1', confirm: true }],
-    ] as const) {
-      const { call, writes } = setup(withPolicies(inb));
-      await expect(call(name, args)).rejects.toThrow(
-        `"unifi-mcp blocklist inbound" ${why}; rename or delete it in the UniFi app`,
-      );
-      expect(writes).toEqual([]);
-    }
+    await refused(
+      withPolicies(inb),
+      `"unifi-mcp blocklist inbound" ${why}; rename or delete it in the UniFi app`,
+    );
   });
 
   it('an outbound policy that matches on the list in its source is refused', async () => {
@@ -503,23 +498,6 @@ describe('blocklist edges', () => {
 });
 
 describe('checkPolicy: the remaining refusals, by order of checks', () => {
-  const withPolicies = (inb: Record<string, unknown>, out: Record<string, unknown> = outbound) => ({
-    fixtures: {
-      'official-traffic-matching-lists': trafficLists(list('198.51.100.1')),
-      'official-firewall-policies': policies(inb, out),
-    },
-  });
-  const refused = async (opts: ConsoleOptions, message: string) => {
-    for (const [name, args] of [
-      ['unifi_block_ip', { ip: '198.51.100.7', confirm: true }],
-      ['unifi_unblock_ip', { ip: '198.51.100.1', confirm: true }],
-    ] as const) {
-      const { call, writes } = setup(opts);
-      await expect(call(name, args), name).rejects.toThrow(message);
-      expect(writes, name).toEqual([]);
-    }
-  };
-
   it('a policy without an id is refused first', async () => {
     const noId = Object.fromEntries(Object.entries(inbound).filter(([k]) => k !== 'id'));
     await refused(
