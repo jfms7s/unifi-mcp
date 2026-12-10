@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { UnifiMcpConfig } from '../../src/config.js';
 import { createUnifiHttpClient, type FetchFn, type FetchInit } from '../../src/http/client.js';
+import type * as Tls from '../../src/http/tls.js';
 
 // A stand-in for the pinned dispatcher, so the test can check that the exact
 // instance createConsoleDispatcher returned reaches every console request.
 const pinned = vi.hoisted(() => ({ pinned: true }));
 const createConsoleDispatcher = vi.hoisted(() => vi.fn(() => pinned));
 vi.mock('../../src/http/tls.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/http/tls.js')>()),
+  ...(await importOriginal<typeof Tls>()),
   createConsoleDispatcher,
 }));
 
