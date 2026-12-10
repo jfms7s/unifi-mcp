@@ -126,7 +126,7 @@ function servedNetworks(
     ...presharedKeyNetworks(broadcast, defaultNetworkId),
   ];
   const ids = all.filter((id): id is string => id !== undefined);
-  return { ids, unplaced: ids.length < all.length };
+  return { ids, unplaced: all.includes(undefined) };
 }
 
 /** The guard's target and fail-closed reason for a change to broadcasts in `states`. */

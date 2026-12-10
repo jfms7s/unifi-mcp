@@ -58,6 +58,19 @@ function placeNetwork(
   else target.unplaced.push(unknownNetwork(side, id));
 }
 
+/** The network a MAC rule is limited to, when it names one. */
+function macNetworkOf(rule: Plain): string | undefined {
+  return rule.type === 'MAC' && typeof rule.networkIdFilter === 'string'
+    ? rule.networkIdFilter
+    : undefined;
+}
+
+/** The unplaced note for an endpoint that is not limited to networks or addresses. */
+function openEndpoint(side: Side, type: string | undefined): string {
+  const kind = type ? ` (${type})` : '';
+  return `the ACL rule's ${side}${kind}, which is not limited to networks or addresses,`;
+}
+
 /** Places one endpoint of the rule on `target`: by network, by address, by a MAC rule's network, or unplaced. */
 function placeEndpoint(
   target: Required<PolicyTarget>,
@@ -70,16 +83,15 @@ function placeEndpoint(
   const e = parseEndpoint(side === 'source' ? rule.sourceFilter : rule.destinationFilter);
   const networkIds = e?.type === 'NETWORKS' ? e.networkIds : undefined;
   const addresses = e?.type === 'IP_ADDRESSES_OR_SUBNETS' ? e.ipAddressesOrSubnets : undefined;
+  const macNetwork = macNetworkOf(rule);
   if (networkIds?.length) {
     for (const id of networkIds) placeNetwork(target, side, nets, id, knownNetworks);
   } else if (addresses?.length) {
     addrs.push(...addresses);
-  } else if (rule.type === 'MAC' && typeof rule.networkIdFilter === 'string') {
-    placeNetwork(target, side, nets, rule.networkIdFilter, knownNetworks);
+  } else if (macNetwork) {
+    placeNetwork(target, side, nets, macNetwork, knownNetworks);
   } else {
-    target.unplaced.push(
-      `the ACL rule's ${side}${e ? ` (${e.type})` : ''}, which is not limited to networks or addresses,`,
-    );
+    target.unplaced.push(openEndpoint(side, e?.type));
   }
 }
 

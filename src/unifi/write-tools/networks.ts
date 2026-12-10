@@ -64,6 +64,20 @@ async function findNetwork(
 const LOCKOUT_NOTE =
   'Changing or disabling a protected network (pi-cluster by default) can cut unifi-mcp off; its preview says so.';
 
+/** What the guard shows of a network create, and the create itself: the id the console gave it, with the name and VLAN asked for. */
+function networkCreate(deps: WriteDeps, site: Site, body: Plain) {
+  return {
+    preview: async () => ({ would: 'create network', network: body }),
+    run: async () => {
+      const created = (await deps.official.createNetwork(site.id, body)) as Plain | undefined;
+      return {
+        changed: 'created',
+        network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
+      };
+    },
+  };
+}
+
 export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
   return [
     defineTool({
@@ -80,16 +94,7 @@ export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
       },
       annotations: write({ destructive: false, idempotent: false }),
       handler: ({ site, ...request }) =>
-        easyCreate(deps, { site }, request as Plain, (s, body) => ({
-          preview: async () => ({ would: 'create network', network: body }),
-          run: async () => {
-            const created = (await deps.official.createNetwork(s.id, body)) as Plain | undefined;
-            return {
-              changed: 'created',
-              network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
-            };
-          },
-        })),
+        easyCreate(deps, { site }, request as Plain, (s, body) => networkCreate(deps, s, body)),
     }),
     defineTool({
       name: 'unifi_update_network',
