@@ -189,6 +189,42 @@ function portForwardFindings(input: PostureInput): Finding[] {
 const WPA3_CAPABLE =
   /^(U6|U7|E7|UK|UAP[- ]?(nanoHD|FlexHD|HD|SHD|BeaconHD|IW[- ]?HD|XG)|UWB[- ]?XG)/i;
 
+type Wlan = PostureInput['wlans'][number];
+
+/** The encryption problem with an SSID, if any: HIGH for open, WEP and WPA1, MEDIUM for mixed mode or WPA2-only beside WPA3 APs. */
+function encryptionProblem(w: Wlan, wpa3Aps: string[]): [Severity, string] | undefined {
+  if (w.security === 'open') {
+    return ['HIGH', 'no encryption: anyone in range can join it and read its traffic'];
+  }
+  if (w.security === 'wep') {
+    return ['HIGH', 'WEP encryption is broken: its key can be recovered in minutes'];
+  }
+  if (w.wpa_mode === 'wpa1') {
+    return ['HIGH', 'WPA1 (TKIP) only: an obsolete cipher; use WPA2 or WPA2/WPA3'];
+  }
+  if (w.wpa_mode === 'auto') {
+    return [
+      'MEDIUM',
+      'WPA/WPA2 mixed mode keeps TKIP enabled for old clients; use WPA2 or WPA2/WPA3',
+    ];
+  }
+  if (w.wpa_mode === 'wpa2' && !w.wpa3_support && !w.wpa3_transition && wpa3Aps.length > 0) {
+    const verb = wpa3Aps.length === 1 ? 'supports' : 'support';
+    return [
+      'MEDIUM',
+      `WPA2 only, while ${wpa3Aps.join(', ')} ${verb} WPA3; WPA2/WPA3 transition mode keeps old clients working`,
+    ];
+  }
+  return undefined;
+}
+
+/** A guest SSID with no client isolation, on a network that does not isolate either. */
+function guestUnisolated(w: Wlan, networks: PostureInput['networks']): boolean {
+  if (!w.is_guest || w.l2_isolation) return false;
+  const net = networks.find((n) => n._id === w.networkconf_id);
+  return net?.purpose !== 'guest' && !net?.network_isolation_enabled;
+}
+
 function wifiFindings(input: PostureInput): Finding[] {
   const wpa3Aps = input.devices
     .filter((d) => d.features?.includes('accessPoint') && WPA3_CAPABLE.test(d.model))
@@ -197,37 +233,13 @@ function wifiFindings(input: PostureInput): Finding[] {
   for (const w of input.wlans.filter((x) => x.enabled)) {
     const finding = (severity: Severity, why: string) =>
       out.push({ rule: 'wifi-weak', severity, object: w.name, why });
-    if (w.security === 'open') {
-      finding('HIGH', 'no encryption: anyone in range can join it and read its traffic');
-    } else if (w.security === 'wep') {
-      finding('HIGH', 'WEP encryption is broken: its key can be recovered in minutes');
-    } else if (w.wpa_mode === 'wpa1') {
-      finding('HIGH', 'WPA1 (TKIP) only: an obsolete cipher; use WPA2 or WPA2/WPA3');
-    } else if (w.wpa_mode === 'auto') {
+    const weak = encryptionProblem(w, wpa3Aps);
+    if (weak) finding(...weak);
+    if (guestUnisolated(w, input.networks)) {
       finding(
         'MEDIUM',
-        'WPA/WPA2 mixed mode keeps TKIP enabled for old clients; use WPA2 or WPA2/WPA3',
+        'guest SSID without client isolation: guests can reach each other and the network it bridges to',
       );
-    } else if (
-      w.wpa_mode === 'wpa2' &&
-      !w.wpa3_support &&
-      !w.wpa3_transition &&
-      wpa3Aps.length > 0
-    ) {
-      const verb = wpa3Aps.length === 1 ? 'supports' : 'support';
-      finding(
-        'MEDIUM',
-        `WPA2 only, while ${wpa3Aps.join(', ')} ${verb} WPA3; WPA2/WPA3 transition mode keeps old clients working`,
-      );
-    }
-    if (w.is_guest && !w.l2_isolation) {
-      const net = input.networks.find((n) => n._id === w.networkconf_id);
-      if (net?.purpose !== 'guest' && !net?.network_isolation_enabled) {
-        finding(
-          'MEDIUM',
-          'guest SSID without client isolation: guests can reach each other and the network it bridges to',
-        );
-      }
     }
   }
   return out;

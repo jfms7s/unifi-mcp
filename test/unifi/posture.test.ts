@@ -138,6 +138,46 @@ describe('wifi-weak', () => {
     ]);
   });
 
+  it('names several WPA3-capable APs with the plural verb', () => {
+    const lite = live.devices.find((d) => d.model === 'U7 Lite')!;
+    const devices = [...live.devices, { ...lite, name: 'second-ap' }];
+    const found = byRule(audit({ devices }), 'wifi-weak');
+    expect(found[0]!.why).toContain('device-3, second-ap support WPA3');
+  });
+
+  describe('guest SSID isolation', () => {
+    const guest = () => ({
+      ...ssid(),
+      name: 'visitors',
+      wpa3_support: true,
+      is_guest: true,
+      l2_isolation: false,
+    });
+    const net = (patch: object) => ({ ...live.networks[0]!, _id: 'net-guest', ...patch });
+    const flagged = (wlan: object, networks: PostureInput['networks']) =>
+      byRule(audit({ wlans: [wlan] as PostureInput['wlans'], networks }), 'wifi-weak').length;
+
+    it('is not flagged when the SSID isolates its clients', () => {
+      expect(flagged({ ...guest(), l2_isolation: true }, [])).toBe(0);
+    });
+
+    it('is not flagged when its network is a guest network or isolated', () => {
+      const wlan = { ...guest(), networkconf_id: 'net-guest' };
+      expect(flagged(wlan, [net({ purpose: 'guest', network_isolation_enabled: false })])).toBe(0);
+      expect(flagged(wlan, [net({ purpose: 'corporate', network_isolation_enabled: true })])).toBe(
+        0,
+      );
+    });
+
+    it('is flagged when its network is neither, or cannot be found', () => {
+      const wlan = { ...guest(), networkconf_id: 'net-guest' };
+      expect(flagged(wlan, [net({ purpose: 'corporate', network_isolation_enabled: false })])).toBe(
+        1,
+      );
+      expect(flagged(wlan, [])).toBe(1);
+    });
+  });
+
   it('skips disabled SSIDs', () => {
     const wlans = [{ ...ssid(), enabled: false, security: 'open' }];
     expect(byRule(audit({ wlans }), 'wifi-weak')).toEqual([]);
