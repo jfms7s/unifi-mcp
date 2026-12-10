@@ -18,8 +18,7 @@ import { write, type WriteDeps } from './common.js';
 const clientInput = z.string().min(1).describe('Client name, IP, MAC or id');
 
 /** What a result calls the client: its name, else its IP, never a bare MAC when there is an IP. */
-export const displayName = (c: ClientRecord): string =>
-  c.name !== c.mac ? c.name : (c.ip ?? c.mac);
+const displayName = (c: ClientRecord): string => (c.name !== c.mac ? c.name : (c.ip ?? c.mac));
 
 /** The guard reads only identity, address and network for a client target. */
 const asKnown = (c: ClientRecord): KnownClient => ({

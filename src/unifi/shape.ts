@@ -12,11 +12,6 @@ export function iso(ms: number | undefined): string | undefined {
   return ms === undefined ? undefined : new Date(ms).toISOString();
 }
 
-/** Seconds since the epoch (the legacy API) to an ISO string. */
-export function isoFromSeconds(seconds: number | undefined): string | undefined {
-  return seconds === undefined ? undefined : iso(seconds * 1000);
-}
-
 const MODEL_NAMES: Record<string, string> = {
   'UCG Ultra': 'UniFi Cloud Gateway Ultra',
   'UCG Max': 'UniFi Cloud Gateway Max',

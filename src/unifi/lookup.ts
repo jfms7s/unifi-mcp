@@ -5,9 +5,9 @@ import type { OfficialDevice } from './official.js';
  * `ambiguous` is several matches, or, with `exactOnly`, a match on part of a
  * name only (`partial`): either way candidates to ask about, never acted on.
  */
-export type Match<T> = { found: T } | { ambiguous: T[]; partial?: true } | { none: true };
+type Match<T> = { found: T } | { ambiguous: T[]; partial?: true } | { none: true };
 
-export interface LookupOptions {
+interface LookupOptions {
   /** Write tools: a partial-name match is returned as candidates, never as `found`. */
   exactOnly?: boolean;
 }

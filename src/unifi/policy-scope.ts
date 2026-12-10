@@ -18,7 +18,7 @@ export interface FirewallContext {
 }
 
 /** One policy as given (from the console or a caller): its two sides, unchecked. */
-export interface PolicySides {
+interface PolicySides {
   source?: unknown;
   destination?: unknown;
 }

@@ -24,7 +24,7 @@ import { createUnifiHttpClient, type Api, type UnifiHttpClient } from '../src/ht
 import { describeError } from '../src/http/errors.js';
 import { createScrubMap, prime, scrub } from './scrub.js';
 
-export const SITE_REF = 'default';
+const SITE_REF = 'default';
 const OUT_DIR = resolve(import.meta.dirname, '../test/fixtures/live');
 
 const HOUR = 3_600_000;
@@ -37,7 +37,7 @@ const SYSTEM_LOG_DAYS = 7;
  */
 const ROGUE_AP_LIMIT = 25;
 /** The only fields of a system-log entry any module reads; the rest is dropped. */
-export const SYSTEM_LOG_FIELDS = [
+const SYSTEM_LOG_FIELDS = [
   'id',
   'timestamp',
   'category',
@@ -80,7 +80,7 @@ const REPORT_ATTRS: Record<string, string[]> = {
   ],
 };
 
-export interface Captured {
+interface Captured {
   /** File name without extension: `<api>-<path-slug>`. */
   name: string;
   data: unknown;
@@ -89,7 +89,7 @@ export interface Captured {
 }
 
 /** What `--only` can narrow a capture to. */
-export type Only = 'firewall' | 'devices';
+type Only = 'firewall' | 'devices';
 const ONLY: readonly Only[] = ['firewall', 'devices'];
 
 export function parseOnly(argv: string[]): Only | undefined {
@@ -349,7 +349,7 @@ async function collectFirewall(
 }
 
 /** Unscrubbed responses, in a fixed order so the scrub map is deterministic. */
-export async function collect(
+async function collect(
   config: UnifiMcpConfig,
   only?: Only,
 ): Promise<{

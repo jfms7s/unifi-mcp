@@ -63,7 +63,7 @@ export function fixtureName(api: Api, path: string): string {
   throw new Error(`no fixture for ${api} ${path}`);
 }
 
-export interface FakeConsole extends UnifiHttpClient {
+interface FakeConsole extends UnifiHttpClient {
   /** `METHOD path` for every request, in order. */
   calls: string[];
 }
@@ -96,7 +96,7 @@ export function orderingFor(query: RequestOptions['query']): unknown {
  * `zbfOff` answers the firewall reads with the 400 captured before Zone-Based
  * Firewall was turned on (official-firewall-zbf-disabled).
  */
-export function fakeConsole(opts: { log?: RawEntry[]; zbfOff?: boolean } = {}): FakeConsole {
+function fakeConsole(opts: { log?: RawEntry[]; zbfOff?: boolean } = {}): FakeConsole {
   const log = opts.log ?? liveLog();
   const calls: string[] = [];
 

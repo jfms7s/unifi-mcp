@@ -16,7 +16,6 @@ import { caller, fixtureName, orderingFor } from '../fixtures.js';
 import { BASE, SITE_ID, testClient } from '../helpers.js';
 import { LIVE_LINKS, statDevice, type LinkSpec } from '../topology.js';
 
-export { SITE_ID };
 /** Paths as the console sees them, so assertions read like the API docs. */
 export const OFFICIAL_SITE = `/proxy/network/integration/v1/sites/${SITE_ID}`;
 export const LEGACY_SITE = '/proxy/network/api/s/default';

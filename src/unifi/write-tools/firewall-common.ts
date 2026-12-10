@@ -6,7 +6,6 @@
 import { z } from 'zod';
 import type { FirewallNames } from '../firewall-view.js';
 import { zonePair } from '../firewall-view.js';
-import type { Target } from '../guard.js';
 import { ambiguous, lookup, sameText } from '../lookup.js';
 import type { FirewallPolicy, FirewallZone, OfficialNetwork, TrafficList } from '../official.js';
 import type { FirewallContext, PolicyTarget } from '../policy-scope.js';
@@ -71,7 +70,7 @@ export function assertUserDefined(what: string, label: string, metadata: { origi
   }
 }
 
-export const policyLabel = (p: FirewallPolicy, names: FirewallNames) =>
+const policyLabel = (p: FirewallPolicy, names: FirewallNames) =>
   `"${p.name}" (${zonePair(p, names)})`;
 
 /** A policy the API can change: it has an id and a user made it. */
@@ -120,7 +119,7 @@ export function findPolicy(
 }
 
 /** Drops every null: a caller's `null` means "remove this field". */
-export function dropNulls(value: unknown): unknown {
+function dropNulls(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(dropNulls);
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(
@@ -191,5 +190,3 @@ export function itemAddress(item: TrafficList['items'][number]): string | undefi
 
 /** A traffic filter or ACL endpoint as the official request takes it. */
 export const filterInput = z.record(z.string(), z.unknown());
-
-export type { Target };
