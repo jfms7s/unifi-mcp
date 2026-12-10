@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { UnifiApiError } from '../http/errors.js';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { limitInput, parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
+import { limitInput, siteInput, sinceInput, untilInput } from './inputs.js';
 import {
   dnsRecord,
   groupPolicies,
@@ -13,7 +13,7 @@ import type { FirewallRule, NetworkConf, WlanConf } from './legacy.js';
 import { sameText } from './lookup.js';
 import type { AclRule, FirewallPolicy, FirewallZone, TrafficList } from './official.js';
 import { applyAccepted, auditPosture, loadPostureInput, skippedRules } from './posture.js';
-import { READ, coverageNote, scanLog, type ReadDeps } from './read-common.js';
+import { READ, coverageNote, scanLog, siteAndRange, type ReadDeps } from './read-common.js';
 import { compact, cut, iso, renderMessage } from './shape.js';
 
 export const LEGACY_RULES_LABEL = 'legacy rules (read-only until Zone-Based Firewall is on)';
@@ -100,7 +100,6 @@ const namesOf = (networks: NetworkConf[]) => {
 
 export function createSecurityTools(deps: ReadDeps): ToolDefinition[] {
   const { official, legacy, syslog, sites } = deps;
-  const now = deps.now ?? Date.now;
 
   return [
     defineTool({
@@ -342,8 +341,7 @@ export function createSecurityTools(deps: ReadDeps): ToolDefinition[] {
       },
       annotations: READ,
       handler: async (a) => {
-        const site = await sites.resolve(a.site);
-        const range = parseRange(a.since, a.until, '7d', now());
+        const { site, range } = await siteAndRange(deps, a, '7d');
         const scan = await scanLog(
           syslog,
           site.ref,

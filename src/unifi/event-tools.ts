@@ -1,8 +1,15 @@
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
-import { limitInput, parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
+import { limitInput, siteInput, sinceInput, untilInput } from './inputs.js';
 import { hasText } from './lookup.js';
-import { READ, coverageNote, scanLog, severityRank, type ReadDeps } from './read-common.js';
+import {
+  READ,
+  coverageNote,
+  scanLog,
+  severityRank,
+  siteAndRange,
+  type ReadDeps,
+} from './read-common.js';
 import { SEVERITIES } from './schemas.js';
 import { compact, cut, iso, renderMessage } from './shape.js';
 import type { SyslogEntry } from './syslog.js';
@@ -24,8 +31,7 @@ const textMatches = (params: SyslogEntry['parameters'], keyPattern: RegExp, quer
   );
 
 export function createEventTools(deps: ReadDeps): ToolDefinition[] {
-  const { syslog, sites } = deps;
-  const now = deps.now ?? Date.now;
+  const { syslog } = deps;
 
   return [
     defineTool({
@@ -53,8 +59,7 @@ export function createEventTools(deps: ReadDeps): ToolDefinition[] {
       },
       annotations: READ,
       handler: async (a) => {
-        const site = await sites.resolve(a.site);
-        const range = parseRange(a.since, a.until, '24h', now());
+        const { site, range } = await siteAndRange(deps, a, '24h');
         const category = a.category?.toUpperCase();
         const min = a.minSeverity === undefined ? 0 : severityRank(a.minSeverity);
         const found = await scanLog(

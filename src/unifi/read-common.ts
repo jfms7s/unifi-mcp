@@ -1,3 +1,4 @@
+import { parseRange } from './inputs.js';
 import type { LegacyApi } from './legacy.js';
 import type { OfficialApi } from './official.js';
 import type { AcceptedFinding } from './posture.js';
@@ -44,3 +45,14 @@ export const scanLog = (
   range: { from: number; to: number },
   filter: (e: SyslogEntry) => boolean,
 ) => syslog.scan(ref, { ...range, ceiling: EVENT_CEILING, filter });
+
+/** The site a log-reading tool names and the time range it asks for, `defaultSpan` back from now when `since` is left out. */
+export async function siteAndRange(
+  deps: Pick<ReadDeps, 'sites' | 'now'>,
+  a: { site?: string; since?: string; until?: string },
+  defaultSpan: string,
+) {
+  const site = await deps.sites.resolve(a.site);
+  const range = parseRange(a.since, a.until, defaultSpan, (deps.now ?? Date.now)());
+  return { site, range };
+}
