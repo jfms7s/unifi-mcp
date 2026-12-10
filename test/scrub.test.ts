@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createScrubMap, prime, scrub } from '../scripts/scrub.js';
+import { REDACTED, createScrubMap, prime, scrub } from '../scripts/scrub.js';
 
 // Every value here is made up: this file is public, like the fixtures.
 
@@ -472,5 +472,234 @@ describe('scrub: owner, account and console identity', () => {
     const out = scrub(value, createScrubMap());
     expect(value).toEqual(copy);
     expect(out).toEqual({ ...value, mac: '02:00:00:00:00:01' });
+  });
+});
+
+describe('scrub: object classification', () => {
+  const names = (value: unknown) => scrub(value, createScrubMap());
+
+  it('treats objects under a system-log parameter key by that key', () => {
+    expect(names({ CLIENT: { name: 'zed' } })).toEqual({ CLIENT: { name: 'client-1' } });
+    expect(names({ WLAN: { name: 'zed' } })).toEqual({ WLAN: { name: 'ssid-1' } });
+    expect(names({ ADMIN: { name: 'zed' } })).toEqual({ ADMIN: { name: 'user-1' } });
+    expect(names({ AP: { name: 'zed' } })).toEqual({ AP: { name: 'device-1' } });
+  });
+
+  it('never names the product under a hardware key', () => {
+    expect(names({ hardware: { name: 'zed' } })).toEqual({ hardware: { name: 'zed' } });
+  });
+
+  it('treats ubnt_device_type, hardware, or a gateway type as the console', () => {
+    expect(names({ ubnt_device_type: 'UDM', name: 'zed' })).toMatchObject({ name: 'Gateway CGU' });
+    expect(names({ hardware: { id: 'x' }, name: 'zed' })).toMatchObject({ name: 'Gateway CGU' });
+    for (const type of ['ugw', 'UDM', 'uxg', 'ucg', 'udr']) {
+      expect(names({ type, name: 'zed' })).toMatchObject({ name: 'Gateway CGU' });
+    }
+  });
+
+  it('treats wifi-network fields as an SSID', () => {
+    for (const field of ['x_passphrase', 'securityConfiguration', 'wpa_mode']) {
+      expect(names({ [field]: 'v', name: 'zed' })).toMatchObject({ name: 'ssid-1' });
+    }
+    expect(names({ essid: 'net', name: 'zed' })).toMatchObject({ essid: 'ssid-1', name: 'ssid-2' });
+  });
+
+  it('treats model, firmware or a MAC with a device type as a device', () => {
+    const fields: Record<string, unknown>[] = [
+      { model: 'U7', mac: 'a4:b1:c2:d3:e4:f5' },
+      { model: 'U7', macAddress: 'a4:b1:c2:d3:e4:f5' },
+      { model: 'U7', serial: 's' },
+      { model: 'U7', id: 'i' },
+      { firmwareVersion: '1' },
+      { model_name: 'U7' },
+      { mac: 'a4:b1:c2:d3:e4:f5', type: 'uap' },
+      { mac: 'a4:b1:c2:d3:e4:f5', type: 'USW' },
+    ];
+    for (const f of fields) {
+      expect(names({ ...f, name: 'zed' })).toMatchObject({ name: 'device-1' });
+    }
+  });
+
+  it('treats a bare model, or a MAC with another type, as a client or nothing', () => {
+    expect(names({ model: 'U7', name: 'zed' })).toEqual({ model: 'U7', name: 'zed' });
+    expect(names({ mac: 'a4:b1:c2:d3:e4:f5', name: 'zed' })).toMatchObject({ name: 'client-1' });
+    expect(names({ oui: 'Acme', name: 'zed' })).toMatchObject({ name: 'client-1' });
+    expect(names({ hostname: 'h', name: 'zed' })).toMatchObject({ name: 'client-2' });
+    expect(names({ name: 'zed' })).toEqual({ name: 'zed' });
+  });
+
+  it('names a device hostname as a device, and every context key by the kind', () => {
+    const out = names({ model: 'U7', mac: 'a4:b1:c2:d3:e4:f5', hostname: 'zed', alias: 'yak' });
+    expect(out).toMatchObject({ hostname: 'device-1', alias: 'device-2' });
+    expect(names({ displayName: 'zed', oui: 'x' })).toMatchObject({ displayName: 'client-1' });
+    expect(names({ display_name: 'zed', oui: 'x' })).toMatchObject({ display_name: 'client-1' });
+  });
+
+  it('numbers consoles and ignores empty, fake or already-console names', () => {
+    const map = createScrubMap();
+    const out = scrub(
+      [
+        { gw_name: 'alpha' },
+        { gw_name: 'beta' },
+        { gw_name: '  ' },
+        { gw_name: 'Gateway CGU 7' },
+        { gw_name: 'Gateway CGU' },
+      ],
+      map,
+    );
+    expect(out).toEqual([
+      { gw_name: 'Gateway CGU' },
+      { gw_name: 'Gateway CGU 2' },
+      { gw_name: '  ' },
+      { gw_name: 'Gateway CGU 7' },
+      { gw_name: 'Gateway CGU' },
+    ]);
+  });
+
+  it('does not learn address-like, empty, fake or allowed names', () => {
+    const map = createScrubMap();
+    prime(
+      [
+        { hostname: '' },
+        { hostname: 'client-9' },
+        { hostname: 'IoT' },
+        { hostname: '10.1.2.3' },
+        { hostname: 'abc a4:b1:c2:d3:e4:f5' },
+      ],
+      map,
+    );
+    expect([...map.names.keys()]).toEqual([]);
+  });
+});
+
+describe('scrub: nested flags', () => {
+  it('redacts everything under a secret key, numbers included, but keeps counters', () => {
+    const out = scrub(
+      {
+        x_thing: { a: 'v', n: 5, nested: ['s', 3] },
+        group_rekey: 3600,
+        x_count: 4,
+        key: 'plain',
+        empty_secret: '',
+        password: '',
+      },
+      createScrubMap(),
+    );
+    expect(out).toEqual({
+      x_thing: { a: REDACTED, n: REDACTED, nested: [REDACTED, REDACTED] },
+      group_rekey: 3600,
+      x_count: REDACTED,
+      key: 'plain',
+      empty_secret: '',
+      password: '',
+    });
+  });
+
+  it('zeroes numbers and redacts strings under a location key', () => {
+    const out = scrub(
+      { location: { lat: 1.5, label: 'home', empty: '', deep: [{ n: 2 }] }, flag: true },
+      createScrubMap(),
+    );
+    expect(out).toEqual({
+      location: { lat: 0, label: REDACTED, empty: '', deep: [{ n: 0 }] },
+      flag: true,
+    });
+  });
+
+  it('redacts notes and the audit object of a secret section, keeping the rest', () => {
+    const out = scrub(
+      {
+        SECTION: { id: 'TELEPORT_TOKEN' },
+        OBJECT: { name: 'partial', other: 'o' },
+        note: 'free text',
+        notes: '',
+      },
+      createScrubMap(),
+    );
+    expect(out).toEqual({
+      SECTION: { id: 'TELEPORT_TOKEN' },
+      OBJECT: { name: REDACTED, other: 'o' },
+      note: REDACTED,
+      notes: '',
+    });
+    const plain = scrub({ SECTION: { id: 'LOGIN' }, OBJECT: { name: 'n' } }, createScrubMap());
+    expect(plain).toEqual({ SECTION: { id: 'LOGIN' }, OBJECT: { name: 'n' } });
+  });
+
+  it('maps the id of an account parameter, and a compact MAC under a mac key', () => {
+    const map = createScrubMap();
+    const out = scrub(
+      { ADMIN: { id: 'abc123', name: 'zed' }, USER: { id: 'def456' }, CLIENT: { id: 'abc123' } },
+      map,
+    );
+    expect(out).toEqual({
+      ADMIN: { id: 'abc123'.replace(/.*/, '000001'), name: 'user-1' },
+      USER: { id: '000002' },
+      CLIENT: { id: 'abc123' },
+    });
+    expect(scrub({ some_mac: 'A4B1C2D3E4F5' }, createScrubMap())).toEqual({
+      some_mac: '020000000001',
+    });
+  });
+
+  it('keeps product keys unrenamed and version-like fields unaddressed', () => {
+    const map = createScrubMap();
+    const out = scrub(
+      [
+        { hostname: 'U7 Pro', model: 'U7 Pro', mac: 'a4:b1:c2:d3:e4:f5' },
+        { firmware: '8.20.30.40' },
+      ],
+      map,
+    );
+    expect(out).toEqual([
+      { hostname: 'device-1', model: 'U7 Pro', mac: '02:00:00:00:00:01' },
+      { firmware: '8.20.30.40' },
+    ]);
+  });
+});
+
+describe('scrub: special IPv4 ranges', () => {
+  const kept = (ip: string) => scrub({ ip }, createScrubMap());
+  const keep = [
+    '0.1.2.3',
+    '10.0.0.1',
+    '127.9.9.9',
+    '224.0.0.1',
+    '255.255.255.255',
+    '100.64.0.1',
+    '100.127.255.1',
+    '169.254.0.1',
+    '172.16.0.1',
+    '172.31.255.1',
+    '192.168.255.1',
+    '1.1.1.1',
+    '9.9.9.9',
+    '203.0.113.5',
+    '198.51.100.5',
+    '192.0.2.5',
+    '198.18.0.1',
+    '198.19.0.1',
+    '300.1.1.1',
+  ];
+  const map = [
+    '100.63.0.1',
+    '100.128.0.1',
+    '169.253.0.1',
+    '169.255.0.1',
+    '172.15.0.1',
+    '172.32.0.1',
+    '192.167.0.1',
+    '192.169.0.1',
+    '223.255.255.1',
+    '11.0.0.1',
+    '198.20.0.1',
+    '1.1.1.2',
+  ];
+
+  it.each(keep)('keeps %s', (ip) => {
+    expect(kept(ip)).toEqual({ ip });
+  });
+  it.each(map)('maps %s', (ip) => {
+    expect(kept(ip)).toEqual({ ip: '203.0.113.1' });
   });
 });
