@@ -5,7 +5,7 @@ import { confirmInput, siteInput } from '../inputs.js';
 import { ambiguous, lookup, sameText } from '../lookup.js';
 import type { AclRule } from '../official.js';
 import type { PolicyTarget } from '../policy-scope.js';
-import { aclEndpointSchema } from '../schemas.js';
+import { aclEndpointSchema, type AclEndpoint } from '../schemas.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
@@ -34,6 +34,54 @@ const aclFields = {
   networkIdFilter: z.string().describe('MAC rules: the network they apply on'),
 };
 
+type Side = 'source' | 'destination';
+
+const unknownNetwork = (side: Side, id: string) =>
+  `the ACL rule's ${side} network ${id}, which the console does not have,`;
+
+/** The endpoint as the official schema reads it; undefined when it is absent or malformed. */
+function parseEndpoint(raw: unknown): AclEndpoint | undefined {
+  const parsed = aclEndpointSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Puts a network on its side's list, or reports it unplaced when the console does not have it. */
+function placeNetwork(
+  target: Required<PolicyTarget>,
+  side: Side,
+  nets: string[],
+  id: string,
+  knownNetworks?: Set<string>,
+): void {
+  if (!knownNetworks || knownNetworks.has(id)) nets.push(id);
+  else target.unplaced.push(unknownNetwork(side, id));
+}
+
+/** Places one endpoint of the rule on `target`: by network, by address, by a MAC rule's network, or unplaced. */
+function placeEndpoint(
+  target: Required<PolicyTarget>,
+  rule: Plain,
+  side: Side,
+  nets: string[],
+  addrs: string[],
+  knownNetworks?: Set<string>,
+): void {
+  const e = parseEndpoint(side === 'source' ? rule.sourceFilter : rule.destinationFilter);
+  const networkIds = e?.type === 'NETWORKS' ? e.networkIds : undefined;
+  const addresses = e?.type === 'IP_ADDRESSES_OR_SUBNETS' ? e.ipAddressesOrSubnets : undefined;
+  if (networkIds?.length) {
+    for (const id of networkIds) placeNetwork(target, side, nets, id, knownNetworks);
+  } else if (addresses?.length) {
+    addrs.push(...addresses);
+  } else if (rule.type === 'MAC' && typeof rule.networkIdFilter === 'string') {
+    placeNetwork(target, side, nets, rule.networkIdFilter, knownNetworks);
+  } else {
+    target.unplaced.push(
+      `the ACL rule's ${side}${e ? ` (${e.type})` : ''}, which is not limited to networks or addresses,`,
+    );
+  }
+}
+
 /**
  * Where an ACL rule reaches, as a guard target: network endpoints by network,
  * address endpoints by address. Any other endpoint (none, ports only, MACs)
@@ -48,34 +96,22 @@ export function aclTarget(rule: Plain, knownNetworks?: Set<string>): PolicyTarge
     destAddresses: [],
     unplaced: [],
   };
-  for (const [label, raw, nets, addrs] of [
-    ['source', rule.sourceFilter, target.sourceNetworkIds, target.sourceAddresses],
-    ['destination', rule.destinationFilter, target.destNetworkIds, target.destAddresses],
-  ] as const) {
-    const parsed = aclEndpointSchema.safeParse(raw);
-    const e = parsed.success ? parsed.data : undefined;
-    if (e?.type === 'NETWORKS' && e.networkIds?.length) {
-      for (const id of e.networkIds) {
-        if (!knownNetworks || knownNetworks.has(id)) nets.push(id);
-        else
-          target.unplaced.push(
-            `the ACL rule's ${label} network ${id}, which the console does not have,`,
-          );
-      }
-    } else if (e?.type === 'IP_ADDRESSES_OR_SUBNETS' && e.ipAddressesOrSubnets?.length)
-      addrs.push(...e.ipAddressesOrSubnets);
-    else if (rule.type === 'MAC' && typeof rule.networkIdFilter === 'string') {
-      if (!knownNetworks || knownNetworks.has(rule.networkIdFilter))
-        nets.push(rule.networkIdFilter);
-      else
-        target.unplaced.push(
-          `the ACL rule's ${label} network ${rule.networkIdFilter}, which the console does not have,`,
-        );
-    } else
-      target.unplaced.push(
-        `the ACL rule's ${label}${e ? ` (${e.type})` : ''}, which is not limited to networks or addresses,`,
-      );
-  }
+  placeEndpoint(
+    target,
+    rule,
+    'source',
+    target.sourceNetworkIds,
+    target.sourceAddresses,
+    knownNetworks,
+  );
+  placeEndpoint(
+    target,
+    rule,
+    'destination',
+    target.destNetworkIds,
+    target.destAddresses,
+    knownNetworks,
+  );
   return target;
 }
 

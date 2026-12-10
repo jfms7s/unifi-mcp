@@ -91,6 +91,24 @@ async function findWifi(
   return match.found;
 }
 
+/** The network a reference puts clients on; undefined when it can't be resolved. */
+function networkOfRef(ref: unknown, defaultNetworkId: string | undefined): string | undefined {
+  const r = (ref ?? {}) as { type?: unknown; networkId?: unknown };
+  if (r.type === 'SPECIFIC') return typeof r.networkId === 'string' ? r.networkId : undefined;
+  return r.type === 'NATIVE' ? defaultNetworkId : undefined;
+}
+
+/** One entry per pre-shared key: its network, or undefined when it can't be resolved. */
+function presharedKeyNetworks(
+  broadcast: Plain,
+  defaultNetworkId: string | undefined,
+): Array<string | undefined> {
+  const keys = (broadcast.securityConfiguration as { presharedKeys?: unknown } | undefined)
+    ?.presharedKeys;
+  if (!Array.isArray(keys)) return [];
+  return keys.map((k) => networkOfRef((k as Plain | null)?.network, defaultNetworkId));
+}
+
 /**
  * Every network a broadcast puts clients on: its own network reference
  * (NATIVE is the default network) and each pre-shared key's. A reference it
@@ -102,15 +120,10 @@ function servedNetworks(
   broadcast: Plain,
   defaultNetworkId: string | undefined,
 ): { ids: string[]; unplaced: boolean } {
-  const idOf = (ref: unknown): string | undefined => {
-    const r = (ref ?? {}) as { type?: unknown; networkId?: unknown };
-    if (r.type === 'SPECIFIC') return typeof r.networkId === 'string' ? r.networkId : undefined;
-    return r.type === 'NATIVE' ? defaultNetworkId : undefined;
-  };
-  const keys = (broadcast.securityConfiguration as { presharedKeys?: unknown } | undefined)
-    ?.presharedKeys;
-  const psk = Array.isArray(keys) ? keys.map((k) => idOf((k as Plain | null)?.network)) : [];
-  const all = [idOf(broadcast.network), ...psk];
+  const all = [
+    networkOfRef(broadcast.network, defaultNetworkId),
+    ...presharedKeyNetworks(broadcast, defaultNetworkId),
+  ];
   const ids = all.filter((id): id is string => id !== undefined);
   return { ids, unplaced: ids.length < all.length };
 }
