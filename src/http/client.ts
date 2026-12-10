@@ -138,36 +138,91 @@ function formatSeconds(ms: number): string {
   return `${ms / 1000} s`;
 }
 
+type Fail = (kind: UnifiApiError['kind'], detail: string, status?: number) => UnifiApiError;
+
+interface Target {
+  origin: string;
+  prefix: string;
+  key: string;
+  dispatcher?: Dispatcher;
+}
+
+/** Belt and braces: a body that echoes a key back must not carry it into an error. */
+function redactSecrets(text: string, secrets: readonly string[]): string {
+  return secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text);
+}
+
+function resolveTarget(config: UnifiMcpConfig, api: Api, consoleDispatcher: Dispatcher): Target {
+  if (api === 'sitemanager') {
+    if (!config.siteManagerApiKey) {
+      throw new Error('Site Manager is not configured (UNIFI_SITE_MANAGER_API_KEY)');
+    }
+    return { origin: SITE_MANAGER_URL, prefix: '', key: config.siteManagerApiKey };
+  }
+  const { baseUrl, apiKey } = config.console;
+  return { origin: baseUrl, prefix: BASE_PATHS[api], key: apiKey, dispatcher: consoleDispatcher };
+}
+
+function buildHeaders(key: string, hasBody: boolean): Record<string, string> {
+  const headers: Record<string, string> = { 'X-API-KEY': key, Accept: 'application/json' };
+  if (hasBody) headers['Content-Type'] = 'application/json';
+  return headers;
+}
+
+function timeoutDetail(api: Api, timeoutMs: number): string {
+  return `no answer from ${api === 'sitemanager' ? 'Site Manager' : 'the console'} after ${formatSeconds(timeoutMs)}`;
+}
+
+/** Maps a failed fetch or body read; a pinned-certificate mismatch fails closed as certificate-changed. */
+function transportError(cause: unknown, fail: Fail): UnifiApiError {
+  const inner = rootCause(cause);
+  if (inner instanceof PinnedCertificateMismatch) return fail('certificate-changed', inner.message);
+  return fail('unreachable', inner instanceof Error ? inner.message : String(inner));
+}
+
+function isRedirect(status: number): boolean {
+  return status >= 300 && status < 400;
+}
+
+/** Turns a completed response into the parsed body, or throws the matching UnifiApiError. */
+function interpretResponse<T>(
+  api: Api,
+  url: string,
+  response: FetchResponse,
+  raw: string,
+  fail: Fail,
+): T | undefined {
+  if (isRedirect(response.status)) {
+    const detail = redirectDetail(response.headers.get('location'), url);
+    throw fail('endpoint-changed', detail, response.status);
+  }
+  const parsed = raw.trim() ? parseJson(raw) : undefined;
+  if (!response.ok) {
+    if (isZbfDisabled(response.status, parsed)) {
+      throw fail('zbf-disabled', ZBF_DISABLED, response.status);
+    }
+    throw fail('status', statusDetail(api, response.status, raw, parsed), response.status);
+  }
+  if (!raw.trim()) return undefined;
+  if (parsed === undefined) {
+    throw fail(
+      'endpoint-changed',
+      `response was not valid JSON: ${truncate(raw)}`,
+      response.status,
+    );
+  }
+  return parsed as T;
+}
+
 export function createUnifiHttpClient(
   config: UnifiMcpConfig,
   opts: UnifiHttpClientOptions = {},
 ): UnifiHttpClient {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const doFetch: FetchFn = opts.fetch ?? undiciFetch;
-  const { baseUrl, apiKey, tls } = config.console;
   // Only the console is pinned; Site Manager is a public service with a CA-signed certificate.
-  const consoleDispatcher = createConsoleDispatcher(tls);
-  const secrets = [apiKey, config.siteManagerApiKey].filter((s): s is string => !!s);
-
-  /** Belt and braces: a body that echoes a key back must not carry it into an error. */
-  function redact(text: string): string {
-    return secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text);
-  }
-
-  function target(api: Api): {
-    origin: string;
-    prefix: string;
-    key: string;
-    dispatcher?: Dispatcher;
-  } {
-    if (api === 'sitemanager') {
-      if (!config.siteManagerApiKey) {
-        throw new Error('Site Manager is not configured (UNIFI_SITE_MANAGER_API_KEY)');
-      }
-      return { origin: SITE_MANAGER_URL, prefix: '', key: config.siteManagerApiKey };
-    }
-    return { origin: baseUrl, prefix: BASE_PATHS[api], key: apiKey, dispatcher: consoleDispatcher };
-  }
+  const consoleDispatcher = createConsoleDispatcher(config.console.tls);
+  const secrets = [config.console.apiKey, config.siteManagerApiKey].filter((s): s is string => !!s);
 
   async function request<T>(
     api: Api,
@@ -175,21 +230,18 @@ export function createUnifiHttpClient(
     path: string,
     ro: RequestOptions = {},
   ): Promise<T | undefined> {
-    const { origin, prefix, key, dispatcher } = target(api);
+    const { origin, prefix, key, dispatcher } = resolveTarget(config, api, consoleDispatcher);
     const fullPath = `${prefix}${path}`;
     const url = `${origin}${fullPath}${buildQuery(ro.query)}`;
-    const fail = (kind: UnifiApiError['kind'], detail: string, status?: number) =>
+    const fail: Fail = (kind, detail, status) =>
       new UnifiApiError({
         kind,
         method,
         path: fullPath,
         status,
-        detail: redact(detail),
+        detail: redactSecrets(detail, secrets),
         baseUrl: origin,
       });
-
-    const headers: Record<string, string> = { 'X-API-KEY': key, Accept: 'application/json' };
-    if (ro.body !== undefined) headers['Content-Type'] = 'application/json';
 
     const controller = new AbortController();
     let timedOut = false;
@@ -197,11 +249,6 @@ export function createUnifiHttpClient(
       timedOut = true;
       controller.abort();
     }, timeoutMs);
-    const timeoutError = () =>
-      fail(
-        'timeout',
-        `no answer from ${api === 'sitemanager' ? 'Site Manager' : 'the console'} after ${formatSeconds(timeoutMs)}`,
-      );
 
     try {
       let response: FetchResponse;
@@ -209,7 +256,7 @@ export function createUnifiHttpClient(
       try {
         response = await doFetch(url, {
           method,
-          headers,
+          headers: buildHeaders(key, ro.body !== undefined),
           body: ro.body === undefined ? undefined : JSON.stringify(ro.body),
           signal: controller.signal,
           redirect: 'manual',
@@ -217,34 +264,10 @@ export function createUnifiHttpClient(
         });
         raw = await response.text();
       } catch (cause) {
-        if (timedOut) throw timeoutError();
-        const inner = rootCause(cause);
-        if (inner instanceof PinnedCertificateMismatch) {
-          throw fail('certificate-changed', inner.message);
-        }
-        throw fail('unreachable', inner instanceof Error ? inner.message : String(inner));
+        if (timedOut) throw fail('timeout', timeoutDetail(api, timeoutMs));
+        throw transportError(cause, fail);
       }
-
-      if (response.status >= 300 && response.status < 400) {
-        const detail = redirectDetail(response.headers.get('location'), url);
-        throw fail('endpoint-changed', detail, response.status);
-      }
-      const parsed = raw.trim() ? parseJson(raw) : undefined;
-      if (!response.ok) {
-        if (isZbfDisabled(response.status, parsed)) {
-          throw fail('zbf-disabled', ZBF_DISABLED, response.status);
-        }
-        throw fail('status', statusDetail(api, response.status, raw, parsed), response.status);
-      }
-      if (!raw.trim()) return undefined;
-      if (parsed === undefined) {
-        throw fail(
-          'endpoint-changed',
-          `response was not valid JSON: ${truncate(raw)}`,
-          response.status,
-        );
-      }
-      return parsed as T;
+      return interpretResponse<T>(api, url, response, raw, fail);
     } finally {
       clearTimeout(timer);
     }
