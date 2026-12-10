@@ -1,6 +1,7 @@
 import type { DeviceLink, KnownClient } from './legacy.js';
 import type { ReadDeps } from './read-common.js';
 import { isGatewayModel, normaliseMac as mac } from './shape.js';
+import type { NetworkConf, OfficialDevice, OfficialNetwork, Station } from './schemas.js';
 import type { Site, SiteResolver } from './sites.js';
 
 /**
@@ -76,10 +77,17 @@ function networkCidr(subnet: string): string | undefined {
 /** `a.b.c.d`, `a.b.c.d/n` or `a.b.c.d-e.f.g.h` as an inclusive range, or undefined. */
 function ipv4Span(value: string): [number, number] | undefined {
   const dash = value.split('-');
-  if (dash.length === 2) {
-    const [lo, hi] = dash.map((v) => ipv4(v));
-    return lo === undefined || hi === undefined || lo > hi ? undefined : [lo, hi];
-  }
+  return dash.length === 2 ? rangeSpan(dash[0] ?? '', dash[1] ?? '') : cidrSpan(value);
+}
+
+function rangeSpan(from: string, to: string): [number, number] | undefined {
+  const lo = ipv4(from);
+  const hi = ipv4(to);
+  return lo === undefined || hi === undefined || lo > hi ? undefined : [lo, hi];
+}
+
+/** `a.b.c.d` alone is one address; `a.b.c.d/n` is the block of 2^(32-n) addresses holding it. */
+function cidrSpan(value: string): [number, number] | undefined {
   const [addr, bits, extra] = value.split('/');
   const ip = ipv4(addr ?? '');
   if (ip === undefined || extra !== undefined) return undefined;
@@ -134,37 +142,25 @@ async function unknownElsewhere(
   };
 }
 
-/**
- * Resolves the configured protected network names or ids (names ignore case)
- * against one site. A name on another site of the console only is skipped
- * there, so a site with none of the protected networks protects only its
- * gateway. A name on no site at all fails here, at first use, and lists the
- * networks that exist, so a typo never leaves the cluster unprotected.
- */
-export async function loadProtectedScope(
+type ReadNetworks = Pick<ReadDeps, 'official' | 'legacy'> & {
+  sites?: Pick<SiteResolver, 'list'>;
+};
+
+/** A wanted protected network as each API knows it; either side may be absent. */
+interface FoundNetwork {
+  wanted: string;
+  o?: OfficialNetwork;
+  l?: NetworkConf;
+}
+
+const lower = (s: string) => s.toLowerCase();
+
+function findNetworks(
   names: string[],
-  deps: Pick<ReadDeps, 'official' | 'legacy'> & { sites?: Pick<SiteResolver, 'list'> },
-  site: Site,
-): Promise<ProtectedScope> {
-  const [officialNets, legacyNets, devices, basics, stations] = await Promise.all([
-    deps.official.listNetworks(site.id),
-    deps.legacy.networkConf(site.ref),
-    deps.official.listDevices(site.id),
-    deps.legacy.devicesBasic(site.ref),
-    deps.legacy.stations(site.ref),
-  ]);
-
-  const lower = (s: string) => s.toLowerCase();
-  const scope: ProtectedScope = {
-    networkIds: new Set(),
-    subnets: [],
-    gatewayDeviceIds: new Set(),
-    uplinkDeviceIds: new Set(),
-    devices: new Map(),
-    networkNames: new Map(),
-  };
-
-  const found = names.map((wanted) => {
+  officialNets: OfficialNetwork[],
+  legacyNets: NetworkConf[],
+): FoundNetwork[] {
+  return names.map((wanted) => {
     const o = officialNets.find((n) => n.id === wanted || lower(n.name) === lower(wanted));
     const l = legacyNets.find(
       (n) =>
@@ -174,54 +170,73 @@ export async function loadProtectedScope(
     );
     return { wanted, o, l };
   });
+}
+
+/** Throws for a protected name that is on no site of the console at all (a typo). */
+async function assertNoTypos(
+  found: FoundNetwork[],
+  officialNets: OfficialNetwork[],
+  legacyNets: NetworkConf[],
+  deps: ReadNetworks,
+  site: Site,
+): Promise<void> {
   const missing = found.filter((f) => !f.o && !f.l).map((f) => f.wanted);
-  if (missing.length > 0) {
-    const { unknown, existing } = await unknownElsewhere(missing, deps, site);
-    if (unknown.length > 0) {
-      const all = [
-        ...new Set([
-          ...officialNets.map((n) => n.name),
-          ...legacyNets.map((n) => n.name),
-          ...existing,
-        ]),
-      ];
-      throw new Error(
-        `Protected network "${unknown[0]}" (UNIFI_MCP_PROTECTED_NETWORKS) is not on this console; its networks are: ${all.join(', ')}`,
-      );
-    }
-  }
-
-  for (const { o, l } of found) {
-    // On another site only: nothing of it to protect here.
-    if (!o && !l) continue;
-    const name = o?.name ?? l!.name;
-    for (const id of [o?.id, l?._id]) {
-      if (id === undefined) continue;
-      scope.networkIds.add(id);
-      scope.networkNames.set(id, name);
-    }
-    const cidr = l?.ip_subnet === undefined ? undefined : networkCidr(l.ip_subnet);
-    // Without its subnet, an address on the network can't be placed and would read as easy.
-    if (cidr === undefined) {
-      throw new Error(
-        `Protected network "${name}" has no IPv4 subnet unifi-mcp can read (rest/networkconf ip_subnet${l?.ip_subnet ? ` is "${l.ip_subnet}"` : ' is missing'}), so addresses on it can't be placed; refusing to guard changes blind`,
-      );
-    }
-    if (!scope.subnets.some((s) => s.cidr === cidr)) scope.subnets.push({ cidr, network: name });
-  }
-
-  const gatewayMacs = new Set(
-    basics.filter((b) => GATEWAY_TYPES.has(b.type)).map((b) => mac(b.mac)),
+  if (missing.length === 0) return;
+  const { unknown, existing } = await unknownElsewhere(missing, deps, site);
+  if (unknown.length === 0) return;
+  const all = [
+    ...new Set([...officialNets.map((n) => n.name), ...legacyNets.map((n) => n.name), ...existing]),
+  ];
+  throw new Error(
+    `Protected network "${unknown[0]}" (UNIFI_MCP_PROTECTED_NETWORKS) is not on this console; its networks are: ${all.join(', ')}`,
   );
+}
+
+/** Why a protected network without a readable subnet is refused. */
+function noSubnetMessage(name: string, subnet: string | undefined): string {
+  const seen = subnet ? `is "${subnet}"` : 'is missing';
+  return `Protected network "${name}" has no IPv4 subnet unifi-mcp can read (rest/networkconf ip_subnet ${seen}), so addresses on it can't be placed; refusing to guard changes blind`;
+}
+
+/** Adds one found network's ids, names and subnet; throws when its subnet can't be read. */
+function addProtectedNetwork(scope: ProtectedScope, found: FoundNetwork): void {
+  const { o, l } = found;
+  const name = o?.name ?? l!.name;
+  for (const id of [o?.id, l?._id]) {
+    if (id === undefined) continue;
+    scope.networkIds.add(id);
+    scope.networkNames.set(id, name);
+  }
+  const cidr = l?.ip_subnet === undefined ? undefined : networkCidr(l.ip_subnet);
+  // Without its subnet, an address on the network can't be placed and would read as easy.
+  if (cidr === undefined) throw new Error(noSubnetMessage(name, l?.ip_subnet));
+  if (!scope.subnets.some((s) => s.cidr === cidr)) scope.subnets.push({ cidr, network: name });
+}
+
+/** Whether a station is on a protected network, by network id or by IP. */
+function onProtectedNetwork(s: Station, scope: ProtectedScope): boolean {
+  if (s.network_id !== undefined && scope.networkIds.has(s.network_id)) return true;
+  const ip = s.ip === undefined ? undefined : ipv4(s.ip);
+  return ip !== undefined && scope.subnets.some((n) => inCidr(ip, n.cidr));
+}
+
+/** MACs of the switches and APs that a protected network's stations hang off. */
+function carryingMacs(stations: Station[], scope: ProtectedScope): Set<string> {
   const carrying = new Set<string>();
   for (const s of stations) {
-    const ip = s.ip === undefined ? undefined : ipv4(s.ip);
-    const onProtected =
-      (s.network_id !== undefined && scope.networkIds.has(s.network_id)) ||
-      (ip !== undefined && scope.subnets.some((n) => inCidr(ip, n.cidr)));
     const uplink = mac(s.sw_mac ?? s.ap_mac ?? '');
-    if (onProtected && uplink) carrying.add(uplink);
+    if (uplink && onProtectedNetwork(s, scope)) carrying.add(uplink);
   }
+  return carrying;
+}
+
+/** Records every device, and files the gateway and the carriers of a protected network. */
+function addDevices(
+  scope: ProtectedScope,
+  devices: OfficialDevice[],
+  gatewayMacs: Set<string | undefined>,
+  carrying: Set<string>,
+): void {
   for (const d of devices) {
     const m = mac(d.macAddress) ?? d.macAddress.toLowerCase();
     scope.devices.set(d.id, { mac: m, name: d.name });
@@ -231,6 +246,45 @@ export async function loadProtectedScope(
       scope.uplinkDeviceIds.add(d.id).add(m);
     }
   }
+}
+
+/**
+ * Resolves the configured protected network names or ids (names ignore case)
+ * against one site. A name on another site of the console only is skipped
+ * there, so a site with none of the protected networks protects only its
+ * gateway. A name on no site at all fails here, at first use, and lists the
+ * networks that exist, so a typo never leaves the cluster unprotected.
+ */
+export async function loadProtectedScope(
+  names: string[],
+  deps: ReadNetworks,
+  site: Site,
+): Promise<ProtectedScope> {
+  const [officialNets, legacyNets, devices, basics, stations] = await Promise.all([
+    deps.official.listNetworks(site.id),
+    deps.legacy.networkConf(site.ref),
+    deps.official.listDevices(site.id),
+    deps.legacy.devicesBasic(site.ref),
+    deps.legacy.stations(site.ref),
+  ]);
+  const scope: ProtectedScope = {
+    networkIds: new Set(),
+    subnets: [],
+    gatewayDeviceIds: new Set(),
+    uplinkDeviceIds: new Set(),
+    devices: new Map(),
+    networkNames: new Map(),
+  };
+
+  const found = findNetworks(names, officialNets, legacyNets);
+  await assertNoTypos(found, officialNets, legacyNets, deps, site);
+  // A name on another site only has nothing of it to protect here.
+  for (const f of found) if (f.o || f.l) addProtectedNetwork(scope, f);
+
+  const gatewayMacs = new Set(
+    basics.filter((b) => GATEWAY_TYPES.has(b.type)).map((b) => mac(b.mac)),
+  );
+  addDevices(scope, devices, gatewayMacs, carryingMacs(stations, scope));
   return scope;
 }
 
@@ -377,6 +431,213 @@ function describeBehind(behind: KnownClient[], scope: ProtectedScope): string {
   return `${shown}${more} on ${nets}`;
 }
 
+function networkReason(
+  target: Extract<Target, { kind: 'network' }>,
+  scope: ProtectedScope,
+): string | undefined {
+  const name =
+    scope.networkNames.get(target.id) ??
+    [...scope.networkNames.values()].find((n) => n.toLowerCase() === target.id.toLowerCase());
+  return name === undefined ? undefined : `it changes ${name}, a protected network`;
+}
+
+/** The first protected subnet that overlaps the span. */
+function overlappingSubnet(span: [number, number], scope: ProtectedScope) {
+  return scope.subnets.find((s) => {
+    const net = ipv4Span(s.cidr);
+    return net !== undefined && span[0] <= net[1] && span[1] >= net[0];
+  });
+}
+
+/** Why a policy's IP filters or lists may reach a protected subnet: destination first, then source. */
+function policyAddressReason(
+  target: Extract<Target, { kind: 'policy' }>,
+  scope: ProtectedScope,
+): string | undefined {
+  for (const [side, addresses] of [
+    ['destination', target.destAddresses ?? []],
+    ['source', target.sourceAddresses ?? []],
+  ] as const) {
+    for (const address of addresses) {
+      const span = ipv4Span(address);
+      if (span === undefined) {
+        return cantPlace(`the policy's ${side} address ${address}`);
+      }
+      const subnet = overlappingSubnet(span, scope);
+      if (subnet) {
+        return `the policy's ${side} matches ${address}, inside ${subnet.network} (${subnet.cidr}), a protected network`;
+      }
+    }
+  }
+  return undefined;
+}
+
+function policyReason(
+  target: Extract<Target, { kind: 'policy' }>,
+  scope: ProtectedScope,
+): string | undefined {
+  const hit = (ids: string[]) => [
+    ...new Set(
+      ids.filter((id) => scope.networkIds.has(id)).map((id) => scope.networkNames.get(id)),
+    ),
+  ];
+  const src = hit(target.sourceNetworkIds);
+  const dst = hit(target.destNetworkIds);
+  if (dst.length) return `the policy's destination includes ${dst.join(', ')}, a protected network`;
+  if (src.length) return `the policy's source includes ${src.join(', ')}, a protected network`;
+  // With nothing protected there is nothing an address could reach.
+  if (scope.networkIds.size === 0) return undefined;
+  const byAddress = policyAddressReason(target, scope);
+  if (byAddress !== undefined) return byAddress;
+  const [lost] = target.unplaced ?? [];
+  return lost === undefined ? undefined : cantPlace(lost);
+}
+
+function ipReason(
+  target: Extract<Target, { kind: 'ip' }>,
+  scope: ProtectedScope,
+  clients: KnownClient[],
+): string | undefined {
+  const subnet = subnetOf(target.ip, scope);
+  if (subnet)
+    return `${target.ip} is inside ${subnet.network} (${subnet.cidr}), a protected network`;
+  // A CIDR (unifi_block_ip takes one) is placed by overlap with each protected subnet.
+  const span = target.ip.includes('/') ? ipv4Span(target.ip) : undefined;
+  if (span) {
+    const hit = overlappingSubnet(span, scope);
+    return hit
+      ? `${target.ip} overlaps ${hit.network} (${hit.cidr}), a protected network`
+      : undefined;
+  }
+  if (ipv4(target.ip) === undefined && scope.subnets.length > 0) {
+    return `${target.ip} is not an IPv4 address unifi-mcp can place, so it may belong to a protected network`;
+  }
+  const owner = clients.find((c) => c.ip === target.ip && clientNetwork(c, scope) !== undefined);
+  return owner
+    ? `${target.ip} belongs to ${clientLabel(owner)} on ${clientNetwork(owner, scope)}`
+    : undefined;
+}
+
+/** Why a client the console knows is protected, or can't be placed. */
+function knownClientReason(c: KnownClient, scope: ProtectedScope): string | undefined {
+  const net = clientNetwork(c, scope);
+  if (net !== undefined) return `client ${clientLabel(c)} is on ${net}, a protected network`;
+  if (c.networkId === undefined && (c.ip === undefined || ipv4(c.ip) === undefined)) {
+    return cantPlace(`client ${c.name}, which has neither a network nor an IPv4 address,`);
+  }
+  return undefined;
+}
+
+function clientReason(
+  target: Extract<Target, { kind: 'client' }>,
+  scope: ProtectedScope,
+  clients: KnownClient[],
+): string | undefined {
+  // With nothing protected there is nothing a client could be on.
+  if (scope.networkIds.size === 0) return undefined;
+  const asMac = mac(target.ipOrMac);
+  const asIp = asMac ? undefined : ipv4(target.ipOrMac);
+  if (asMac === undefined && asIp === undefined) return cantPlace(`client "${target.ipOrMac}"`);
+  const c = clients.find((k) => (asMac ? sameMac(k.mac, asMac) : k.ip === target.ipOrMac));
+  if (c) return knownClientReason(c, scope);
+  if (asMac) return cantPlace(`client ${target.ipOrMac}, which the console does not know,`);
+  const subnet = subnetOf(target.ipOrMac, scope);
+  return subnet
+    ? `${target.ipOrMac} is inside ${subnet.network} (${subnet.cidr}), a protected network`
+    : undefined;
+}
+
+function deviceReason(
+  target: Extract<Target, { kind: 'device' }>,
+  scope: ProtectedScope,
+  clients: KnownClient[],
+  links: DeviceLink[],
+): string | undefined {
+  const d = findDevice(target.id, scope);
+  // An unknown device could be the gateway itself.
+  if (d.id === undefined) return cantPlace(`device "${target.id}", which unifi-mcp does not know,`);
+  if (isIn(scope.gatewayDeviceIds, d))
+    return `${d.name} is the gateway, unifi-mcp's way into the console`;
+  const { behind, via } = carriedBy(d.mac, undefined, scope, clients, links);
+  if (behind.length) {
+    const what = describeBehind(behind, scope);
+    return via ? `${d.name} feeds ${via}, which carries ${what}` : `${d.name} carries ${what}`;
+  }
+  if (isIn(scope.uplinkDeviceIds, d)) return `${d.name} carries clients of a protected network`;
+  const lost = unplacedCarrier(d.mac, scope, clients, links);
+  if (lost) return `${d.name} could be upstream of ${lost}`;
+  const floating = unplacedClient(scope, clients, links);
+  return floating && `${d.name} could carry ${floating}`;
+}
+
+/** Only what is there now: a client remembered on the port may have left it. */
+function occupied(
+  devMac: string | undefined,
+  port: number,
+  clients: KnownClient[],
+  links: DeviceLink[],
+): boolean {
+  return (
+    clients.some(
+      (c) => c.connected !== false && sameMac(c.uplinkMac, devMac) && c.uplinkPort === port,
+    ) || links.some((l) => sameMac(l.uplinkMac, devMac) && l.uplinkPort === port)
+  );
+}
+
+function feedsReason(
+  where: string,
+  onPort: { behind: KnownClient[]; via?: string },
+  scope: ProtectedScope,
+): string {
+  const what = describeBehind(onPort.behind, scope);
+  return onPort.via
+    ? `${where} feeds ${onPort.via}, which carries ${what}`
+    : `${where} feeds ${what}`;
+}
+
+/** Whether a device carries protected clients: marked at load, or found down its uplink chain. */
+function carriesProtected(
+  d: { id?: string; mac?: string },
+  scope: ProtectedScope,
+  clients: KnownClient[],
+  links: DeviceLink[],
+): boolean {
+  return (
+    isIn(scope.uplinkDeviceIds, d) ||
+    carriedBy(d.mac, undefined, scope, clients, links).behind.length > 0
+  );
+}
+
+function portReason(
+  target: Extract<Target, { kind: 'port' }>,
+  scope: ProtectedScope,
+  clients: KnownClient[],
+  links: DeviceLink[],
+): string | undefined {
+  const d = findDevice(target.deviceId, scope);
+  if (d.id === undefined) {
+    return cantPlace(
+      `port ${target.portIdx} on "${target.deviceId}", a device unifi-mcp does not know,`,
+    );
+  }
+  const where = `port ${target.portIdx} on ${d.name}`;
+  if (isIn(scope.gatewayDeviceIds, d))
+    return `${where}: a port on the gateway, unifi-mcp's way into the console`;
+  const onPort = carriedBy(d.mac, target.portIdx, scope, clients, links);
+  if (onPort.behind.length) {
+    return feedsReason(where, onPort, scope);
+  }
+  const carries = carriesProtected(d, scope, clients, links);
+  const anyoneOnPort = occupied(d.mac, target.portIdx, clients, links);
+  if (carries && !anyoneOnPort) {
+    return `${where} has no known client and ${d.name} carries a protected network: it could be its uplink`;
+  }
+  if (anyoneOnPort) return undefined;
+  const lost =
+    unplacedCarrier(d.mac, scope, clients, links) ?? unplacedClient(scope, clients, links);
+  return lost && `${where} has nothing known on it and could feed ${lost}`;
+}
+
 /**
  * Why a change to `target` could cut unifi-mcp off from the console, or
  * undefined when it can't. Pure: everything it knows comes from the scope,
@@ -394,149 +655,18 @@ export function touchesProtected(
   links: DeviceLink[] = [],
 ): string | undefined {
   switch (target.kind) {
-    case 'network': {
-      const name =
-        scope.networkNames.get(target.id) ??
-        [...scope.networkNames.values()].find((n) => n.toLowerCase() === target.id.toLowerCase());
-      return name === undefined ? undefined : `it changes ${name}, a protected network`;
-    }
-
-    case 'policy': {
-      const hit = (ids: string[]) => [
-        ...new Set(
-          ids.filter((id) => scope.networkIds.has(id)).map((id) => scope.networkNames.get(id)),
-        ),
-      ];
-      const src = hit(target.sourceNetworkIds);
-      const dst = hit(target.destNetworkIds);
-      if (dst.length)
-        return `the policy's destination includes ${dst.join(', ')}, a protected network`;
-      if (src.length) return `the policy's source includes ${src.join(', ')}, a protected network`;
-      // With nothing protected there is nothing an address could reach.
-      if (scope.networkIds.size === 0) return undefined;
-      for (const [side, addresses] of [
-        ['destination', target.destAddresses ?? []],
-        ['source', target.sourceAddresses ?? []],
-      ] as const) {
-        for (const address of addresses) {
-          const span = ipv4Span(address);
-          if (span === undefined) {
-            return cantPlace(`the policy's ${side} address ${address}`);
-          }
-          const subnet = scope.subnets.find((s) => {
-            const net = ipv4Span(s.cidr);
-            return net !== undefined && span[0] <= net[1] && span[1] >= net[0];
-          });
-          if (subnet) {
-            return `the policy's ${side} matches ${address}, inside ${subnet.network} (${subnet.cidr}), a protected network`;
-          }
-        }
-      }
-      const [lost] = target.unplaced ?? [];
-      return lost === undefined ? undefined : cantPlace(lost);
-    }
-
-    case 'ip': {
-      const subnet = subnetOf(target.ip, scope);
-      if (subnet)
-        return `${target.ip} is inside ${subnet.network} (${subnet.cidr}), a protected network`;
-      // A CIDR (unifi_block_ip takes one) is placed by overlap with each protected subnet.
-      const span = target.ip.includes('/') ? ipv4Span(target.ip) : undefined;
-      if (span) {
-        const hit = scope.subnets.find((s) => {
-          const net = ipv4Span(s.cidr);
-          return net !== undefined && span[0] <= net[1] && span[1] >= net[0];
-        });
-        return hit
-          ? `${target.ip} overlaps ${hit.network} (${hit.cidr}), a protected network`
-          : undefined;
-      }
-      if (ipv4(target.ip) === undefined && scope.subnets.length > 0) {
-        return `${target.ip} is not an IPv4 address unifi-mcp can place, so it may belong to a protected network`;
-      }
-      const owner = clients.find(
-        (c) => c.ip === target.ip && clientNetwork(c, scope) !== undefined,
-      );
-      return owner
-        ? `${target.ip} belongs to ${clientLabel(owner)} on ${clientNetwork(owner, scope)}`
-        : undefined;
-    }
-
-    case 'client': {
-      // With nothing protected there is nothing a client could be on.
-      if (scope.networkIds.size === 0) return undefined;
-      const asMac = mac(target.ipOrMac);
-      const asIp = asMac ? undefined : ipv4(target.ipOrMac);
-      if (asMac === undefined && asIp === undefined) return cantPlace(`client "${target.ipOrMac}"`);
-      const c = clients.find((k) => (asMac ? sameMac(k.mac, asMac) : k.ip === target.ipOrMac));
-      if (c) {
-        const net = clientNetwork(c, scope);
-        if (net !== undefined) return `client ${clientLabel(c)} is on ${net}, a protected network`;
-        if (c.networkId === undefined && (c.ip === undefined || ipv4(c.ip) === undefined)) {
-          return cantPlace(`client ${c.name}, which has neither a network nor an IPv4 address,`);
-        }
-        return undefined;
-      }
-      if (asMac) return cantPlace(`client ${target.ipOrMac}, which the console does not know,`);
-      const subnet = subnetOf(target.ipOrMac, scope);
-      return subnet
-        ? `${target.ipOrMac} is inside ${subnet.network} (${subnet.cidr}), a protected network`
-        : undefined;
-    }
-
-    case 'device': {
-      const d = findDevice(target.id, scope);
-      // An unknown device could be the gateway itself.
-      if (d.id === undefined)
-        return cantPlace(`device "${target.id}", which unifi-mcp does not know,`);
-      if (isIn(scope.gatewayDeviceIds, d))
-        return `${d.name} is the gateway, unifi-mcp's way into the console`;
-      const { behind, via } = carriedBy(d.mac, undefined, scope, clients, links);
-      if (behind.length) {
-        const what = describeBehind(behind, scope);
-        return via ? `${d.name} feeds ${via}, which carries ${what}` : `${d.name} carries ${what}`;
-      }
-      if (isIn(scope.uplinkDeviceIds, d)) return `${d.name} carries clients of a protected network`;
-      const lost = unplacedCarrier(d.mac, scope, clients, links);
-      if (lost) return `${d.name} could be upstream of ${lost}`;
-      const floating = unplacedClient(scope, clients, links);
-      return floating && `${d.name} could carry ${floating}`;
-    }
-
-    case 'port': {
-      const d = findDevice(target.deviceId, scope);
-      if (d.id === undefined) {
-        return cantPlace(
-          `port ${target.portIdx} on "${target.deviceId}", a device unifi-mcp does not know,`,
-        );
-      }
-      const where = `port ${target.portIdx} on ${d.name}`;
-      if (isIn(scope.gatewayDeviceIds, d))
-        return `${where}: a port on the gateway, unifi-mcp's way into the console`;
-      const onPort = carriedBy(d.mac, target.portIdx, scope, clients, links);
-      if (onPort.behind.length) {
-        const what = describeBehind(onPort.behind, scope);
-        return onPort.via
-          ? `${where} feeds ${onPort.via}, which carries ${what}`
-          : `${where} feeds ${what}`;
-      }
-      const carries =
-        isIn(scope.uplinkDeviceIds, d) ||
-        carriedBy(d.mac, undefined, scope, clients, links).behind.length > 0;
-      // Only what is there now: a client remembered on the port may have left it.
-      const anyoneOnPort =
-        clients.some(
-          (c) =>
-            c.connected !== false && sameMac(c.uplinkMac, d.mac) && c.uplinkPort === target.portIdx,
-        ) || links.some((l) => sameMac(l.uplinkMac, d.mac) && l.uplinkPort === target.portIdx);
-      if (carries && !anyoneOnPort) {
-        return `${where} has no known client and ${d.name} carries a protected network: it could be its uplink`;
-      }
-      if (anyoneOnPort) return undefined;
-      const lost =
-        unplacedCarrier(d.mac, scope, clients, links) ?? unplacedClient(scope, clients, links);
-      return lost && `${where} has nothing known on it and could feed ${lost}`;
-    }
+    case 'network':
+      return networkReason(target, scope);
+    case 'policy':
+      return policyReason(target, scope);
+    case 'ip':
+      return ipReason(target, scope, clients);
+    case 'client':
+      return clientReason(target, scope, clients);
+    case 'device':
+      return deviceReason(target, scope, clients, links);
+    case 'port':
+      return portReason(target, scope, clients, links);
   }
 }
 
