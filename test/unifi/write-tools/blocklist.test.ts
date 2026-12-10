@@ -521,7 +521,7 @@ describe('checkPolicy: the remaining refusals, by order of checks', () => {
   };
 
   it('a policy without an id is refused first', async () => {
-    const { id: _id, ...noId } = inbound;
+    const noId = Object.fromEntries(Object.entries(inbound).filter(([k]) => k !== 'id'));
     await refused(
       withPolicies(noId),
       '"unifi-mcp blocklist inbound" has no id in the official API',

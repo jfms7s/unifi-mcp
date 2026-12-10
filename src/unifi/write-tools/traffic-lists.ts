@@ -7,13 +7,8 @@ import type { TrafficList } from '../official.js';
 import { policyTarget, type PolicyTarget } from '../policy-scope.js';
 import { compact } from '../shape.js';
 import { write, type WriteDeps } from './common.js';
-import {
-  itemAddress,
-  loadFirewall,
-  mergeUpdate,
-  policiesUsing,
-  type FirewallState,
-} from './firewall-common.js';
+import { itemAddress, mergeUpdate, policiesUsing, type FirewallState } from './firewall-common.js';
+import { resolveFirewall } from './firewall-site.js';
 
 export const LIST_READ_ONLY = ['id', 'metadata'] as const;
 
@@ -76,10 +71,7 @@ const NOTE =
   "A change that adds or removes an address in a protected network's subnet (UNIFI_MCP_PROTECTED_NETWORKS, pi-cluster by default), or a ports/IPv6 list used by a policy that reaches one, warns in its preview.";
 
 export function createTrafficListWriteTools(deps: WriteDeps): ToolDefinition[] {
-  const resolve = async (wanted: string | undefined) => {
-    const site = await deps.sites.resolve(wanted);
-    return { site, state: await loadFirewall(deps, site) };
-  };
+  const resolve = (wanted: string | undefined) => resolveFirewall(deps, wanted);
   const usedBy = (state: FirewallState, list: TrafficList) => {
     const names = policiesUsing(state.policies, list.id).map((p) => p.name);
     return names.length ? names : undefined;

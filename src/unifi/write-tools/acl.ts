@@ -9,6 +9,7 @@ import { aclEndpointSchema, type AclEndpoint } from '../schemas.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import { assertUserDefined, filterInput, mergeUpdate, unionTargets } from './firewall-common.js';
 import type { Plain } from './objects.js';
 
@@ -152,24 +153,15 @@ export function createAclWriteTools(deps: WriteDeps): ToolDefinition[] {
         confirm: confirmInput,
       },
       annotations: write({ destructive: true, idempotent: false }),
-      handler: async ({ site: wanted, confirm, ...a }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(a as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            target: aclTarget(body, await known(site)),
-            confirm,
-            preview: async () => ({ would: 'create ACL rule', aclRule: body }),
-            run: async () => {
-              const id = await deps.official.createFirewallObject(site.id, 'acl', body);
-              return { changed: 'created', aclRule: { id, name: a.name } };
-            },
+      handler: ({ site, confirm, ...a }) =>
+        easyCreate(deps, { site, confirm }, a as Plain, async (s, body) => ({
+          target: aclTarget(body, await known(s)),
+          preview: async () => ({ would: 'create ACL rule', aclRule: body }),
+          run: async () => {
+            const id = await deps.official.createFirewallObject(s.id, 'acl', body);
+            return { changed: 'created', aclRule: { id, name: a.name } };
           },
-          await deps.scope(site),
-          [],
-        );
-      },
+        })),
     }),
 
     defineTool({

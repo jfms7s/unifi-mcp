@@ -7,6 +7,7 @@ import type { WifiBroadcast } from '../official.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import {
   hidingSecrets,
   protectedNetworkTarget,
@@ -146,6 +147,16 @@ function wifiGuard(
     : {};
 }
 
+/** The broadcast as the console holds it, the default network and the protected scope: what a guarded change is judged on. */
+async function loadWifiState(deps: WriteDeps, site: Site, w: WifiBroadcast) {
+  const [current, networks, scope] = await Promise.all([
+    deps.official.getWifi(site.id, w.id),
+    deps.official.listNetworks(site.id),
+    deps.scope(site),
+  ]);
+  return { current, scope, defaultId: networks.find((n) => n.default)?.id };
+}
+
 /** The broadcast type picks the request variant: the console can't switch it in place. */
 function refuseTypeChange(current: Plain, patch: Plain): void {
   if (patch.type !== undefined && patch.type !== current.type) {
@@ -168,16 +179,11 @@ export function createWifiWriteTools(deps: WriteDeps): ToolDefinition[] {
     const site = await deps.sites.resolve(args.site);
     const w = await findWifi(deps, site, args.wifi);
     if ('ambiguous' in w) return w;
-    const [current, networks, scope] = await Promise.all([
-      deps.official.getWifi(site.id, w.id),
-      deps.official.listNetworks(site.id),
-      deps.scope(site),
-    ]);
+    const { current, scope, defaultId } = await loadWifiState(deps, site, w);
     refuseTypeChange(current, patch);
     const { body, changes } = wholeUpdate(current, patch, WIFI_READ_ONLY);
     const fields = Object.keys(changes);
     if (fields.length === 0) return { unchanged: true, wifi: w.name };
-    const defaultId = networks.find((n) => n.default)?.id;
     return guarded(
       {
         level: 'confirm',
@@ -222,24 +228,15 @@ export function createWifiWriteTools(deps: WriteDeps): ToolDefinition[] {
         dtimPeriod2gLockedTo3: wifiFields.dtimPeriod2gLockedTo3.default(false),
       },
       annotations: write({ destructive: false, idempotent: false }),
-      handler: async ({ site: wanted, ...request }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(request as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            preview: async () => ({ would: 'create wifi', wifi: body.name }),
-            run: () =>
-              hidingSecrets(secretsIn(body), async () => {
-                const created = (await deps.official.createWifi(site.id, body)) as
-                  Plain | undefined;
-                return { changed: 'created', wifi: compact({ id: created?.id, name: body.name }) };
-              }),
-          },
-          await deps.scope(site),
-          [],
-        );
-      },
+      handler: ({ site, ...request }) =>
+        easyCreate(deps, { site }, request as Plain, (s, body) => ({
+          preview: async () => ({ would: 'create wifi', wifi: body.name }),
+          run: () =>
+            hidingSecrets(secretsIn(body), async () => {
+              const created = (await deps.official.createWifi(s.id, body)) as Plain | undefined;
+              return { changed: 'created', wifi: compact({ id: created?.id, name: body.name }) };
+            }),
+        })),
     }),
     defineTool({
       name: 'unifi_update_wifi',
@@ -278,12 +275,7 @@ export function createWifiWriteTools(deps: WriteDeps): ToolDefinition[] {
         const site = await deps.sites.resolve(wanted);
         const w = await findWifi(deps, site, wifi);
         if ('ambiguous' in w) return w;
-        const [current, networks, scope] = await Promise.all([
-          deps.official.getWifi(site.id, w.id),
-          deps.official.listNetworks(site.id),
-          deps.scope(site),
-        ]);
-        const defaultId = networks.find((n) => n.default)?.id;
+        const { current, scope, defaultId } = await loadWifiState(deps, site, w);
         return guarded(
           {
             level: 'confirm',

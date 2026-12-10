@@ -7,6 +7,7 @@ import type { OfficialNetwork } from '../official.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import { wholeUpdate, type Plain } from './objects.js';
 
 /**
@@ -78,26 +79,17 @@ export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
         enabled: networkFields.enabled.default(true),
       },
       annotations: write({ destructive: false, idempotent: false }),
-      handler: async ({ site: wanted, ...request }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(request as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            preview: async () => ({ would: 'create network', network: body }),
-            run: async () => {
-              const created = (await deps.official.createNetwork(site.id, body)) as
-                Plain | undefined;
-              return {
-                changed: 'created',
-                network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
-              };
-            },
+      handler: ({ site, ...request }) =>
+        easyCreate(deps, { site }, request as Plain, (s, body) => ({
+          preview: async () => ({ would: 'create network', network: body }),
+          run: async () => {
+            const created = (await deps.official.createNetwork(s.id, body)) as Plain | undefined;
+            return {
+              changed: 'created',
+              network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
+            };
           },
-          await deps.scope(site),
-          [],
-        );
-      },
+        })),
     }),
     defineTool({
       name: 'unifi_update_network',

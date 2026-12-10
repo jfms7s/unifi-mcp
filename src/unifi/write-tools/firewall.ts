@@ -15,12 +15,12 @@ import {
   filterInput,
   findPolicy,
   findZone,
-  loadFirewall,
   mergeUpdate,
   namesOf,
   networkIds,
   type FirewallState,
 } from './firewall-common.js';
+import { resolveFirewall } from './firewall-site.js';
 import { diff, protectedNetworkTarget, type Plain } from './objects.js';
 
 /** GET fields the `Create or update firewall policy` schema has no place for. */
@@ -184,10 +184,7 @@ function updatePatch(a: PolicyUpdate, currentAction: Plain, state: FirewallState
 const asPolicy = (body: Plain) => body as unknown as FirewallPolicy;
 
 export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
-  const resolve = async (wanted: string | undefined) => {
-    const site = await deps.sites.resolve(wanted);
-    return { site, state: await loadFirewall(deps, site) };
-  };
+  const resolve = (wanted: string | undefined) => resolveFirewall(deps, wanted);
 
   return [
     defineTool({

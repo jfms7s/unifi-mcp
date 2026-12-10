@@ -8,6 +8,7 @@ import { dnsRecord } from '../firewall-view.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import { mergeUpdate } from './firewall-common.js';
 import type { Plain } from './objects.js';
 
@@ -97,24 +98,15 @@ export function createDnsWriteTools(deps: WriteDeps): ToolDefinition[] {
         confirm: confirmInput,
       },
       annotations: write({ destructive: false, idempotent: false }),
-      handler: async ({ site: wanted, confirm, ...a }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(a as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            reason: consoleRedirect(body, deps.consoleHost),
-            confirm,
-            preview: async () => ({ would: 'create DNS policy', dnsPolicy: body }),
-            run: async () => {
-              const id = await deps.official.createFirewallObject(site.id, 'dns', body);
-              return { changed: 'created', dnsPolicy: { id, record: dnsRecord(body) } };
-            },
+      handler: ({ site, confirm, ...a }) =>
+        easyCreate(deps, { site, confirm }, a as Plain, (s, body) => ({
+          reason: consoleRedirect(body, deps.consoleHost),
+          preview: async () => ({ would: 'create DNS policy', dnsPolicy: body }),
+          run: async () => {
+            const id = await deps.official.createFirewallObject(s.id, 'dns', body);
+            return { changed: 'created', dnsPolicy: { id, record: dnsRecord(body) } };
           },
-          await deps.scope(site),
-          [],
-        );
-      },
+        })),
     }),
 
     defineTool({
