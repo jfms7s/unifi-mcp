@@ -14,7 +14,7 @@ import { assertUserDefined, filterInput, mergeUpdate, unionTargets } from './fir
 import type { Plain } from './objects.js';
 
 /** GET fields the `ACL rule update` schema has no place for (`index` is deprecated there). */
-export const ACL_READ_ONLY = ['id', 'metadata', 'index'] as const;
+const ACL_READ_ONLY = ['id', 'metadata', 'index'] as const;
 
 const ENDPOINT_HELP =
   'Official ACL endpoint: {type: NETWORKS, networkIds, portFilter?}, {type: IP_ADDRESSES_OR_SUBNETS, ipAddressesOrSubnets, portFilter?} or {type: PORTS, portFilter}; absent matches any';

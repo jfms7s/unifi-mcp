@@ -40,7 +40,7 @@ export type Target =
       unplaced?: string[];
     };
 
-export type Guard = 'easy' | 'confirm';
+type Guard = 'easy' | 'confirm';
 
 export interface GuardPreview {
   warning?: string;
@@ -48,7 +48,7 @@ export interface GuardPreview {
   requires: 'confirm: true';
 }
 
-export const CUT_OFF_WARNING = 'This can cut unifi-mcp off from the console:';
+const CUT_OFF_WARNING = 'This can cut unifi-mcp off from the console:';
 
 const GATEWAY_TYPES = new Set(['udm', 'ugw', 'uxg']);
 

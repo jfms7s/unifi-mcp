@@ -20,7 +20,7 @@ import {
  * GET fields the `Wifi broadcast create or update` schema has none of
  * (10.6.109, STANDARD and IOT_OPTIMIZED): server-assigned, so left out of the PUT.
  */
-export const WIFI_READ_ONLY = ['id', 'metadata'] as const;
+const WIFI_READ_ONLY = ['id', 'metadata'] as const;
 
 const nested = (what: string) =>
   z.record(z.string(), z.unknown()).describe(`${what} (official request schema)`);

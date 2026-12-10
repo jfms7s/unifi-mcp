@@ -11,7 +11,7 @@ export type Plain = Record<string, unknown>;
 /** A field change in a preview: before → after, or for a secret just "changed" or "removed". */
 export type Change = { before: unknown; after: unknown } | 'changed' | 'removed';
 
-export const REDACTED = '<redacted>';
+const REDACTED = '<redacted>';
 
 /**
  * Secret names (ruling R22: a superset of v0.2.0's redaction, minus booleans
