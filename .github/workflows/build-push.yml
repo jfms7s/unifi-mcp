@@ -53,10 +53,17 @@ jobs:
           mkdir -p .quality
           mv coverage/lcov.info .quality/coverage-ts.lcov
 
+      # eng-metrics-lab dead code: knip's JSON report is the fragment quality-report counts.
+      - name: Dead code (knip, eng-metrics-lab)
+        run: npx --yes knip@5.88.1 --reporter json --no-exit-code > .quality/deadcode-ts.json
+        continue-on-error: true
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quality-fragments-ts
-          path: .quality/coverage-ts.lcov
+          path: |
+            .quality/coverage-ts.lcov
+            .quality/deadcode-ts.json
           include-hidden-files: true
           retention-days: 7
 
