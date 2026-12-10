@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import { limitInput, parseRange, siteInput, sinceInput, untilInput } from './inputs.js';
 import { hasText } from './lookup.js';
-import { EVENT_CEILING, READ, coverageNote, severityRank, type ReadDeps } from './read-common.js';
+import { READ, coverageNote, scanLog, severityRank, type ReadDeps } from './read-common.js';
 import { SEVERITIES } from './schemas.js';
 import { compact, cut, iso, renderMessage } from './shape.js';
 import type { SyslogEntry } from './syslog.js';
@@ -57,17 +57,18 @@ export function createEventTools(deps: ReadDeps): ToolDefinition[] {
         const range = parseRange(a.since, a.until, '24h', now());
         const category = a.category?.toUpperCase();
         const min = a.minSeverity === undefined ? 0 : severityRank(a.minSeverity);
-        const found = await syslog.scan(site.ref, {
-          ...range,
-          ceiling: EVENT_CEILING,
-          filter: (e) =>
+        const found = await scanLog(
+          syslog,
+          site.ref,
+          range,
+          (e) =>
             (category === undefined || e.category === category) &&
             severityRank(e.severity) >= min &&
             (a.device === undefined ||
               textMatches(e.parameters, /^(?!CONSOLE).*DEVICE/, a.device)) &&
             (a.client === undefined || textMatches(e.parameters, /CLIENT|_IP$/, a.client)) &&
             (a.text === undefined || hasText(renderMessage(e), a.text) || hasText(e.title, a.text)),
-        });
+        );
         const { rows, truncated } = cut(found.entries, a.limit);
         return compact({
           site: site.name,

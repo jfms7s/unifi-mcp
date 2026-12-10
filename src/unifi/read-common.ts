@@ -36,3 +36,11 @@ export const severityRank = (s: SyslogEntry['severity']): number => SEVERITIES.i
 /** What a scan that stopped at the ceiling tells the reader, never a partial range passed off as whole. */
 export const coverageNote = (truncatedAt: number): string =>
   `stopped at ${EVENT_CEILING} events, range only covered back to ${new Date(truncatedAt).toISOString()}`;
+
+/** Scans the system log over `range` newest first, up to the shared ceiling, keeping entries `filter` accepts. */
+export const scanLog = (
+  syslog: SyslogApi,
+  ref: string,
+  range: { from: number; to: number },
+  filter: (e: SyslogEntry) => boolean,
+) => syslog.scan(ref, { ...range, ceiling: EVENT_CEILING, filter });
