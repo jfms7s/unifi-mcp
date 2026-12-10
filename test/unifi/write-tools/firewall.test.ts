@@ -724,3 +724,151 @@ describe('confirm-level firewall tools through the MCP SDK', () => {
     await expectRejectsLooseConfirm(await connect(tools), name, args, onWrite);
   });
 });
+
+describe('unifi_update_firewall_policy: how the patch is built', () => {
+  const ALLOW_RET = userPolicy(
+    '11111111-0000-4000-8000-0000000000a1',
+    'allow-ret',
+    ZONES.dmz,
+    ZONES.external,
+    { action: { type: 'ALLOW', allowReturnTraffic: true } },
+  );
+  const ALLOW_PLAIN = userPolicy(
+    '11111111-0000-4000-8000-0000000000a2',
+    'allow-plain',
+    ZONES.dmz,
+    ZONES.external,
+    { action: { type: 'ALLOW', allowReturnTraffic: false } },
+  );
+  const FIXTURES = {
+    fixtures: { 'official-firewall-policies': policies(DMZ_OUT, ALLOW_RET, ALLOW_PLAIN) },
+  };
+  /** The body of the one PUT an update with confirm sends. */
+  async function put(args: Record<string, unknown>): Promise<Out> {
+    const { call, writes } = setup(FIXTURES);
+    await call('unifi_update_firewall_policy', { ...args, confirm: true });
+    expect(writes).toHaveLength(1);
+    return writes[0]!.body as Out;
+  }
+
+  it('BLOCK to ALLOW gives allowReturnTraffic false unless asked', async () => {
+    expect((await put({ policy: 'dmz-out', action: 'ALLOW' })).action).toEqual({
+      type: 'ALLOW',
+      allowReturnTraffic: false,
+    });
+    expect(
+      (await put({ policy: 'dmz-out', action: 'ALLOW', allowReturnTraffic: true })).action,
+    ).toEqual({ type: 'ALLOW', allowReturnTraffic: true });
+  });
+
+  it('ALLOW to ALLOW keeps the current allowReturnTraffic unless asked', async () => {
+    expect((await put({ policy: 'allow-ret', action: 'ALLOW', name: 'renamed' })).action).toEqual({
+      type: 'ALLOW',
+      allowReturnTraffic: true,
+    });
+    expect(
+      (await put({ policy: 'allow-ret', action: 'ALLOW', allowReturnTraffic: false })).action,
+    ).toEqual({ type: 'ALLOW', allowReturnTraffic: false });
+  });
+
+  it('ALLOW to BLOCK drops allowReturnTraffic from the action', async () => {
+    expect((await put({ policy: 'allow-ret', action: 'BLOCK' })).action).toEqual({
+      type: 'BLOCK',
+    });
+  });
+
+  it('allowReturnTraffic alone flips only that field of an ALLOW policy', async () => {
+    expect((await put({ policy: 'allow-plain', allowReturnTraffic: true })).action).toEqual({
+      type: 'ALLOW',
+      allowReturnTraffic: true,
+    });
+  });
+
+  it('allowReturnTraffic is refused for a BLOCK policy, also when it stays BLOCK', async () => {
+    const { call, writes } = setup(FIXTURES);
+    for (const extra of [{}, { action: 'BLOCK' }, { action: 'REJECT' }]) {
+      await expect(
+        call('unifi_update_firewall_policy', {
+          policy: 'dmz-out',
+          allowReturnTraffic: false,
+          confirm: true,
+          ...extra,
+        }),
+      ).rejects.toThrow('allowReturnTraffic applies to ALLOW policies only');
+    }
+    // Changing an ALLOW policy to BLOCK in the same call, with the flag, is refused too.
+    await expect(
+      call('unifi_update_firewall_policy', {
+        policy: 'allow-ret',
+        action: 'BLOCK',
+        allowReturnTraffic: true,
+        confirm: true,
+      }),
+    ).rejects.toThrow('allowReturnTraffic applies to ALLOW policies only');
+    expect(writes).toEqual([]);
+  });
+
+  it('ipVersion and protocolFilter patch ipProtocolScope together or alone', async () => {
+    const protocol = { type: 'NAMED_PROTOCOL', protocol: { name: 'TCP' }, matchOpposite: false };
+    expect((await put({ policy: 'dmz-out', ipVersion: 'IPV4' })).ipProtocolScope).toEqual({
+      ipVersion: 'IPV4',
+    });
+    expect((await put({ policy: 'dmz-out', protocolFilter: protocol })).ipProtocolScope).toEqual({
+      ipVersion: 'IPV4_AND_IPV6',
+      protocolFilter: protocol,
+    });
+    expect(
+      (await put({ policy: 'dmz-out', ipVersion: 'IPV6', protocolFilter: protocol }))
+        .ipProtocolScope,
+    ).toEqual({ ipVersion: 'IPV6', protocolFilter: protocol });
+    expect((await put({ policy: 'dmz-out', name: 'x' })).ipProtocolScope).toEqual({
+      ipVersion: 'IPV4_AND_IPV6',
+    });
+  });
+
+  it('a side patch changes only the zone, only the filter, or both', async () => {
+    const filter = {
+      type: 'MAC_ADDRESS',
+      macAddressFilter: { macAddresses: ['02:00:00:00:00:01'] },
+    };
+    expect((await put({ policy: 'dmz-out', source: { zone: 'Vpn' } })).source).toEqual({
+      zoneId: ZONES.vpn,
+    });
+    expect((await put({ policy: 'dmz-out', source: { trafficFilter: filter } })).source).toEqual({
+      zoneId: ZONES.dmz,
+      trafficFilter: filter,
+    });
+    expect(
+      (await put({ policy: 'dmz-out', destination: { zone: 'Vpn', trafficFilter: filter } }))
+        .destination,
+    ).toEqual({ zoneId: ZONES.vpn, trafficFilter: filter });
+    // An empty side patch changes nothing: a no-op, no write.
+    const { call, writes } = setup(FIXTURES);
+    expect(
+      await call('unifi_update_firewall_policy', {
+        policy: 'dmz-out',
+        source: {},
+        confirm: true,
+      }),
+    ).toEqual({ unchanged: true, policy: 'dmz-out' });
+    expect(writes).toEqual([]);
+  });
+
+  it('the preview of a patch lists exactly the fields it changes', async () => {
+    const { call, writes } = setup(FIXTURES);
+    const out = (await call('unifi_update_firewall_policy', {
+      policy: 'allow-plain',
+      allowReturnTraffic: true,
+      description: 'd',
+      ipsecFilter: 'MATCH_ENCRYPTED',
+      connectionStateFilter: ['NEW'],
+    })) as { preview: { changes: Out } };
+    expect(out.preview.changes).toEqual({
+      'action.allowReturnTraffic': { before: false, after: true },
+      description: { before: null, after: 'd' },
+      ipsecFilter: { before: null, after: 'MATCH_ENCRYPTED' },
+      connectionStateFilter: { before: null, after: ['NEW'] },
+    });
+    expect(writes).toEqual([]);
+  });
+});

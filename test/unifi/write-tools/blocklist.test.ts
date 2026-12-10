@@ -501,3 +501,96 @@ describe('blocklist edges', () => {
     });
   });
 });
+
+describe('checkPolicy: the remaining refusals, by order of checks', () => {
+  const withPolicies = (inb: Record<string, unknown>, out: Record<string, unknown> = outbound) => ({
+    fixtures: {
+      'official-traffic-matching-lists': trafficLists(list('198.51.100.1')),
+      'official-firewall-policies': policies(inb, out),
+    },
+  });
+  const refused = async (opts: ConsoleOptions, message: string) => {
+    for (const [name, args] of [
+      ['unifi_block_ip', { ip: '198.51.100.7', confirm: true }],
+      ['unifi_unblock_ip', { ip: '198.51.100.1', confirm: true }],
+    ] as const) {
+      const { call, writes } = setup(opts);
+      await expect(call(name, args), name).rejects.toThrow(message);
+      expect(writes, name).toEqual([]);
+    }
+  };
+
+  it('a policy without an id is refused first', async () => {
+    const noId = Object.fromEntries(Object.entries(inbound).filter(([k]) => k !== 'id'));
+    await refused(
+      withPolicies(noId),
+      '"unifi-mcp blocklist inbound" has no id in the official API',
+    );
+  });
+
+  it('checks BLOCK before the zone pair, and the zone pair before the list', async () => {
+    const wrongEverything = {
+      ...inbound,
+      action: { type: 'ALLOW', allowReturnTraffic: false },
+      destination: { zoneId: ZONES.dmz },
+    };
+    await refused(withPolicies(wrongEverything), 'is not a BLOCK policy');
+    await refused(
+      withPolicies({
+        ...inbound,
+        destination: { zoneId: ZONES.dmz },
+        source: { zoneId: ZONES.external },
+      }),
+      '"unifi-mcp blocklist inbound" is not External → Internal; rename or delete it in the UniFi app',
+    );
+  });
+
+  it('an outbound policy on the wrong zone pair names Internal → External', async () => {
+    await refused(
+      withPolicies(inbound, { ...outbound, source: { zoneId: ZONES.dmz } }),
+      '"unifi-mcp blocklist outbound" is not Internal → External; rename or delete it in the UniFi app',
+    );
+    await refused(
+      withPolicies(inbound, { ...outbound, destination: { zoneId: ZONES.dmz } }),
+      '"unifi-mcp blocklist outbound" is not Internal → External',
+    );
+  });
+
+  it('an outbound policy that is not BLOCK or has a foreign list is refused', async () => {
+    await refused(
+      withPolicies(inbound, { ...outbound, action: { type: 'REJECT' } }),
+      '"unifi-mcp blocklist outbound" is not a BLOCK policy',
+    );
+    const filter = (over: Record<string, unknown>) => ({
+      zoneId: ZONES.external,
+      trafficFilter: { ...listFilter, ipAddressFilter: { ...listFilter.ipAddressFilter, ...over } },
+    });
+    for (const over of [
+      { trafficMatchingListId: 'some-other-list' },
+      { matchOpposite: true },
+      { type: 'IP_ADDRESSES' },
+    ]) {
+      await refused(
+        withPolicies(inbound, { ...outbound, destination: filter(over) }),
+        '"unifi-mcp blocklist outbound" does not match on the "unifi-mcp blocklist" in its destination',
+      );
+    }
+  });
+
+  it('a filter that is not an IP_ADDRESS filter, or has no list filter, is refused', async () => {
+    await refused(
+      withPolicies({
+        ...inbound,
+        source: { zoneId: ZONES.external, trafficFilter: { type: 'MAC_ADDRESS' } },
+      }),
+      '"unifi-mcp blocklist inbound" does not match on the "unifi-mcp blocklist" in its source',
+    );
+    await refused(
+      withPolicies({
+        ...inbound,
+        source: { zoneId: ZONES.external, trafficFilter: { type: 'IP_ADDRESS' } },
+      }),
+      'does not match on the "unifi-mcp blocklist" in its source',
+    );
+  });
+});

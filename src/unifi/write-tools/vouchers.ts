@@ -5,6 +5,7 @@ import { confirmInput, siteInput } from '../inputs.js';
 import type { Voucher } from '../official.js';
 import { compact } from '../shape.js';
 import { write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 
 /** How many matching vouchers a bulk-delete preview lists. */
 const PREVIEW_ROWS = 50;
@@ -78,22 +79,14 @@ export function createVoucherWriteTools(deps: WriteDeps): ToolDefinition[] {
         txRateLimitKbps: z.number().int().min(2).max(100_000).optional(),
       },
       annotations: write({ destructive: false, idempotent: false }),
-      handler: async ({ site: wanted, ...request }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(request);
-        return guarded(
-          {
-            level: 'easy',
-            preview: async () => ({ would: 'create vouchers', ...body }),
-            run: async () => ({
-              changed: 'created',
-              vouchers: (await deps.official.createVouchers(site.id, body)).map(createdRow),
-            }),
-          },
-          await deps.scope(site),
-          [],
-        );
-      },
+      handler: ({ site, ...request }) =>
+        easyCreate(deps, { site }, request, (s, body) => ({
+          preview: async () => ({ would: 'create vouchers', ...body }),
+          run: async () => ({
+            changed: 'created',
+            vouchers: (await deps.official.createVouchers(s.id, body)).map(createdRow),
+          }),
+        })),
     }),
     defineTool({
       name: 'unifi_delete_voucher',

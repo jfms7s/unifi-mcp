@@ -5,10 +5,11 @@ import { confirmInput, siteInput } from '../inputs.js';
 import { ambiguous, lookup, sameText } from '../lookup.js';
 import type { AclRule } from '../official.js';
 import type { PolicyTarget } from '../policy-scope.js';
-import { aclEndpointSchema } from '../schemas.js';
+import { aclEndpointSchema, type AclEndpoint } from '../schemas.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import { assertUserDefined, filterInput, mergeUpdate, unionTargets } from './firewall-common.js';
 import type { Plain } from './objects.js';
 
@@ -34,6 +35,66 @@ const aclFields = {
   networkIdFilter: z.string().describe('MAC rules: the network they apply on'),
 };
 
+type Side = 'source' | 'destination';
+
+const unknownNetwork = (side: Side, id: string) =>
+  `the ACL rule's ${side} network ${id}, which the console does not have,`;
+
+/** The endpoint as the official schema reads it; undefined when it is absent or malformed. */
+function parseEndpoint(raw: unknown): AclEndpoint | undefined {
+  const parsed = aclEndpointSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Puts a network on its side's list, or reports it unplaced when the console does not have it. */
+function placeNetwork(
+  target: Required<PolicyTarget>,
+  side: Side,
+  nets: string[],
+  id: string,
+  knownNetworks?: Set<string>,
+): void {
+  if (!knownNetworks || knownNetworks.has(id)) nets.push(id);
+  else target.unplaced.push(unknownNetwork(side, id));
+}
+
+/** The network a MAC rule is limited to, when it names one. */
+function macNetworkOf(rule: Plain): string | undefined {
+  return rule.type === 'MAC' && typeof rule.networkIdFilter === 'string'
+    ? rule.networkIdFilter
+    : undefined;
+}
+
+/** The unplaced note for an endpoint that is not limited to networks or addresses. */
+function openEndpoint(side: Side, type: string | undefined): string {
+  const kind = type ? ` (${type})` : '';
+  return `the ACL rule's ${side}${kind}, which is not limited to networks or addresses,`;
+}
+
+/** Places one endpoint of the rule on `target`: by network, by address, by a MAC rule's network, or unplaced. */
+function placeEndpoint(
+  target: Required<PolicyTarget>,
+  rule: Plain,
+  side: Side,
+  nets: string[],
+  addrs: string[],
+  knownNetworks?: Set<string>,
+): void {
+  const e = parseEndpoint(side === 'source' ? rule.sourceFilter : rule.destinationFilter);
+  const networkIds = e?.type === 'NETWORKS' ? e.networkIds : undefined;
+  const addresses = e?.type === 'IP_ADDRESSES_OR_SUBNETS' ? e.ipAddressesOrSubnets : undefined;
+  const macNetwork = macNetworkOf(rule);
+  if (networkIds?.length) {
+    for (const id of networkIds) placeNetwork(target, side, nets, id, knownNetworks);
+  } else if (addresses?.length) {
+    addrs.push(...addresses);
+  } else if (macNetwork) {
+    placeNetwork(target, side, nets, macNetwork, knownNetworks);
+  } else {
+    target.unplaced.push(openEndpoint(side, e?.type));
+  }
+}
+
 /**
  * Where an ACL rule reaches, as a guard target: network endpoints by network,
  * address endpoints by address. Any other endpoint (none, ports only, MACs)
@@ -48,34 +109,22 @@ export function aclTarget(rule: Plain, knownNetworks?: Set<string>): PolicyTarge
     destAddresses: [],
     unplaced: [],
   };
-  for (const [label, raw, nets, addrs] of [
-    ['source', rule.sourceFilter, target.sourceNetworkIds, target.sourceAddresses],
-    ['destination', rule.destinationFilter, target.destNetworkIds, target.destAddresses],
-  ] as const) {
-    const parsed = aclEndpointSchema.safeParse(raw);
-    const e = parsed.success ? parsed.data : undefined;
-    if (e?.type === 'NETWORKS' && e.networkIds?.length) {
-      for (const id of e.networkIds) {
-        if (!knownNetworks || knownNetworks.has(id)) nets.push(id);
-        else
-          target.unplaced.push(
-            `the ACL rule's ${label} network ${id}, which the console does not have,`,
-          );
-      }
-    } else if (e?.type === 'IP_ADDRESSES_OR_SUBNETS' && e.ipAddressesOrSubnets?.length)
-      addrs.push(...e.ipAddressesOrSubnets);
-    else if (rule.type === 'MAC' && typeof rule.networkIdFilter === 'string') {
-      if (!knownNetworks || knownNetworks.has(rule.networkIdFilter))
-        nets.push(rule.networkIdFilter);
-      else
-        target.unplaced.push(
-          `the ACL rule's ${label} network ${rule.networkIdFilter}, which the console does not have,`,
-        );
-    } else
-      target.unplaced.push(
-        `the ACL rule's ${label}${e ? ` (${e.type})` : ''}, which is not limited to networks or addresses,`,
-      );
-  }
+  placeEndpoint(
+    target,
+    rule,
+    'source',
+    target.sourceNetworkIds,
+    target.sourceAddresses,
+    knownNetworks,
+  );
+  placeEndpoint(
+    target,
+    rule,
+    'destination',
+    target.destNetworkIds,
+    target.destAddresses,
+    knownNetworks,
+  );
   return target;
 }
 
@@ -116,24 +165,15 @@ export function createAclWriteTools(deps: WriteDeps): ToolDefinition[] {
         confirm: confirmInput,
       },
       annotations: write({ destructive: true, idempotent: false }),
-      handler: async ({ site: wanted, confirm, ...a }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(a as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            target: aclTarget(body, await known(site)),
-            confirm,
-            preview: async () => ({ would: 'create ACL rule', aclRule: body }),
-            run: async () => {
-              const id = await deps.official.createFirewallObject(site.id, 'acl', body);
-              return { changed: 'created', aclRule: { id, name: a.name } };
-            },
+      handler: ({ site, confirm, ...a }) =>
+        easyCreate(deps, { site, confirm }, a as Plain, async (s, body) => ({
+          target: aclTarget(body, await known(s)),
+          preview: async () => ({ would: 'create ACL rule', aclRule: body }),
+          run: async () => {
+            const id = await deps.official.createFirewallObject(s.id, 'acl', body);
+            return { changed: 'created', aclRule: { id, name: a.name } };
           },
-          await deps.scope(site),
-          [],
-        );
-      },
+        })),
     }),
 
     defineTool({

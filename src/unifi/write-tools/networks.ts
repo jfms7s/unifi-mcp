@@ -7,6 +7,7 @@ import type { OfficialNetwork } from '../official.js';
 import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
+import { easyCreate } from './easy-create.js';
 import { wholeUpdate, type Plain } from './objects.js';
 
 /**
@@ -63,6 +64,20 @@ async function findNetwork(
 const LOCKOUT_NOTE =
   'Changing or disabling a protected network (pi-cluster by default) can cut unifi-mcp off; its preview says so.';
 
+/** What the guard shows of a network create, and the create itself: the id the console gave it, with the name and VLAN asked for. */
+function networkCreate(deps: WriteDeps, site: Site, body: Plain) {
+  return {
+    preview: async () => ({ would: 'create network', network: body }),
+    run: async () => {
+      const created = (await deps.official.createNetwork(site.id, body)) as Plain | undefined;
+      return {
+        changed: 'created',
+        network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
+      };
+    },
+  };
+}
+
 export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
   return [
     defineTool({
@@ -78,26 +93,8 @@ export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
         enabled: networkFields.enabled.default(true),
       },
       annotations: write({ destructive: false, idempotent: false }),
-      handler: async ({ site: wanted, ...request }) => {
-        const site = await deps.sites.resolve(wanted);
-        const body = compact(request as Plain);
-        return guarded(
-          {
-            level: 'easy',
-            preview: async () => ({ would: 'create network', network: body }),
-            run: async () => {
-              const created = (await deps.official.createNetwork(site.id, body)) as
-                Plain | undefined;
-              return {
-                changed: 'created',
-                network: compact({ id: created?.id, name: body.name, vlanId: body.vlanId }),
-              };
-            },
-          },
-          await deps.scope(site),
-          [],
-        );
-      },
+      handler: ({ site, ...request }) =>
+        easyCreate(deps, { site }, request as Plain, (s, body) => networkCreate(deps, s, body)),
     }),
     defineTool({
       name: 'unifi_update_network',

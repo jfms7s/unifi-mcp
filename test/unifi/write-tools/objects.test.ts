@@ -323,3 +323,74 @@ describe('hidingSecrets', () => {
     await expect(hidingSecrets([], failing(original))).rejects.toBe(original);
   });
 });
+
+describe('diff: every branch', () => {
+  it('is empty for equal objects, key order and nested arrays included', () => {
+    expect(diff({ a: 1, b: { c: [1, { d: 2 }] } }, { b: { c: [1, { d: 2 }] }, a: 1 })).toEqual({});
+  });
+
+  it('shows a scalar change before -> after and a key on one side only as null', () => {
+    expect(diff({ a: 1, gone: 'x' }, { a: 2, added: 'y' })).toEqual({
+      a: { before: 1, after: 2 },
+      gone: { before: 'x', after: null },
+      added: { before: null, after: 'y' },
+    });
+  });
+
+  it('descends into nested objects with a dotted path and a prefix', () => {
+    expect(diff({ n: { m: { v: 1 } } }, { n: { m: { v: 2 } } })).toEqual({
+      'n.m.v': { before: 1, after: 2 },
+    });
+    expect(diff({ v: 1 }, { v: 2 }, 'p.')).toEqual({ 'p.v': { before: 1, after: 2 } });
+  });
+
+  it('counts an array as one field, and an object turning into a non-object as one field', () => {
+    expect(diff({ l: [1, 2] }, { l: [1, 3] })).toEqual({
+      l: { before: [1, 2], after: [1, 3] },
+    });
+    expect(diff({ o: { a: 1 } }, { o: 'x' })).toEqual({
+      o: { before: { a: 1 }, after: 'x' },
+    });
+    expect(diff({ o: null }, { o: { a: 1 } })).toEqual({
+      o: { before: null, after: { a: 1 } },
+    });
+  });
+
+  it('says "changed" for a secret on either side, equal or not, and nothing when it is the same', () => {
+    expect(diff({ passphrase: 'a' }, { passphrase: 'a' })).toEqual({});
+    expect(diff({ passphrase: 'a' }, { passphrase: 'b' })).toEqual({ passphrase: 'changed' });
+    expect(diff({}, { passphrase: 'b' })).toEqual({ passphrase: 'changed' });
+    expect(diff({ passphrase: 'a' }, {})).toEqual({ passphrase: 'removed' });
+    expect(diff({ passphrase: 'a' }, { passphrase: null })).toEqual({ passphrase: 'removed' });
+    // A secret name holding a boolean or number is not a secret value.
+    expect(diff({ pskEnabled: false }, { pskEnabled: true })).toEqual({
+      pskEnabled: { before: false, after: true },
+    });
+    // One side a secret string, the other a number: still blind.
+    expect(diff({ passphrase: 1 }, { passphrase: 'b' })).toEqual({ passphrase: 'changed' });
+  });
+
+  it('recurses through nested objects before judging a secret key inside them', () => {
+    expect(diff({ s: { type: 'A', psk: ['x'] } }, { s: { type: 'B', psk: ['y'] } }, 'w.')).toEqual({
+      'w.s.type': { before: 'A', after: 'B' },
+      'w.s.psk': 'changed',
+    });
+  });
+
+  it('shows "changed" when the values differ only inside a nested secret of an array', () => {
+    expect(diff({ l: [{ passphrase: 'a' }] }, { l: [{ passphrase: 'b' }] })).toEqual({
+      l: 'changed',
+    });
+    expect(diff({ l: [{ passphrase: 'a', n: 1 }] }, { l: [{ passphrase: 'a', n: 2 }] })).toEqual({
+      l: {
+        before: [{ passphrase: '<redacted>', n: 1 }],
+        after: [{ passphrase: '<redacted>', n: 2 }],
+      },
+    });
+  });
+
+  it('treats undefined and null as null in the shown values', () => {
+    expect(diff({ a: undefined }, { a: 1 })).toEqual({ a: { before: null, after: 1 } });
+    expect(diff({ a: 1 }, { a: undefined })).toEqual({ a: { before: 1, after: null } });
+  });
+});

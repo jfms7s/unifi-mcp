@@ -408,3 +408,61 @@ describe('confirm-level wifi tools through the MCP SDK', () => {
     expect(onWrite).toHaveBeenCalledOnce();
   });
 });
+
+describe('which networks a broadcast serves (guard target and fail-closed reason)', () => {
+  const unplaced = `${WARNING} can't place broadcast ssid-1's network, so it may serve a protected network`;
+  const protectedWarning = `${WARNING} it changes pi-cluster, a protected network`;
+
+  /** unifi_delete_wifi on ssid-1 with this security configuration, as the guard sees it. */
+  async function deleteWith(
+    presharedKeys: unknown,
+    network?: unknown,
+  ): Promise<{ warning?: string }> {
+    const ssid1 = detail(rows().find((r) => r.id === SSID_1)!) as Record<string, unknown>;
+    ssid1.securityConfiguration = { type: 'WPA2_PERSONAL', passphrase: OLD_PASS, presharedKeys };
+    if (network !== undefined) ssid1.network = network;
+    const { call } = setup({ fixtures: { [`official-wifi-broadcasts-${SSID_1}`]: ssid1 } });
+    return (await call('unifi_delete_wifi', { wifi: 'ssid-1' })) as { warning?: string };
+  }
+
+  it('presharedKeys that are not an array are ignored', async () => {
+    expect((await deleteWith('nope')).warning).toBeUndefined();
+    expect((await deleteWith(undefined)).warning).toBeUndefined();
+  });
+
+  it('an empty list of keys adds nothing', async () => {
+    expect((await deleteWith([])).warning).toBeUndefined();
+  });
+
+  it('a key with no network, a null key, or a key of an unknown type is unplaced', async () => {
+    for (const keys of [[{ passphrase: 'x' }], [null], [{ network: { type: 'WHAT' } }]]) {
+      expect((await deleteWith(keys)).warning, JSON.stringify(keys)).toBe(unplaced);
+    }
+  });
+
+  it('a NATIVE key follows the console default network, an unprotected one by default', async () => {
+    expect((await deleteWith([{ network: { type: 'NATIVE' } }])).warning).toBeUndefined();
+  });
+
+  it('a key on a SPECIFIC unprotected network is placed and quiet', async () => {
+    expect((await deleteWith([{ network: { type: 'SPECIFIC', networkId: IOT } }])).warning).toBe(
+      undefined,
+    );
+  });
+
+  it('a protected key network wins over an unplaced one', async () => {
+    const keys = [
+      { network: { type: 'SPECIFIC' } },
+      { network: { type: 'SPECIFIC', networkId: PI_CLUSTER } },
+    ];
+    expect((await deleteWith(keys)).warning).toBe(protectedWarning);
+  });
+
+  it('a SPECIFIC networkId that is not a string is unplaced', async () => {
+    expect((await deleteWith([], { type: 'SPECIFIC', networkId: 7 })).warning).toBe(unplaced);
+  });
+
+  it('a null broadcast network is unplaced', async () => {
+    expect((await deleteWith([], null)).warning).toBe(unplaced);
+  });
+});

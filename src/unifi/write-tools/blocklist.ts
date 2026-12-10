@@ -61,29 +61,26 @@ interface Blocklist {
 
 const FIX = 'rename or delete it in the UniFi app';
 
-/**
- * A blocklist policy is trusted only when it is wired as unifi-mcp makes it:
- * BLOCK, on its zone pair, matching the blocklist (not its opposite) on the
- * expected side. A policy that only has the name is refused, never used or
- * deleted.
- */
-function checkPolicy(
-  p: FirewallPolicy,
-  direction: 'inbound' | 'outbound',
-  list: TrafficList,
-  zones: { external: string; internal: string; names: [string, string] },
-): asserts p is FirewallPolicy & { id: string } {
-  const label = `"${p.name}"`;
+type Direction = 'inbound' | 'outbound';
+interface Zones {
+  external: string;
+  internal: string;
+  names: [string, string];
+}
+
+/** The policy must run External → Internal (inbound) or Internal → External (outbound). */
+function assertZonePair(p: FirewallPolicy, direction: Direction, zones: Zones): void {
   const inbound = direction === 'inbound';
-  if (p.id === undefined) throw new Error(`${label} has no id in the official API; ${FIX}`);
-  if (p.action.type !== 'BLOCK') throw new Error(`${label} is not a BLOCK policy; ${FIX}`);
   const [from, to] = inbound ? [zones.external, zones.internal] : [zones.internal, zones.external];
-  if (p.source.zoneId !== from || p.destination.zoneId !== to) {
-    const [ext, int] = zones.names;
-    throw new Error(`${label} is not ${inbound ? `${ext} → ${int}` : `${int} → ${ext}`}; ${FIX}`);
-  }
-  const side = inbound ? p.source : p.destination;
-  const f = side.trafficFilter;
+  if (p.source.zoneId === from && p.destination.zoneId === to) return;
+  const [ext, int] = zones.names;
+  throw new Error(`"${p.name}" is not ${inbound ? `${ext} → ${int}` : `${int} → ${ext}`}; ${FIX}`);
+}
+
+/** The policy must match the blocklist, not its opposite, on the side the direction names. */
+function assertMatchesList(p: FirewallPolicy, direction: Direction, list: TrafficList): void {
+  const inbound = direction === 'inbound';
+  const f = (inbound ? p.source : p.destination).trafficFilter;
   const a = f?.ipAddressFilter;
   const wired =
     f?.type === 'IP_ADDRESS' &&
@@ -92,9 +89,27 @@ function checkPolicy(
     a.trafficMatchingListId === list.id;
   if (!wired) {
     throw new Error(
-      `${label} does not match on the "${BLOCKLIST}" in its ${inbound ? 'source' : 'destination'}; ${FIX}`,
+      `"${p.name}" does not match on the "${BLOCKLIST}" in its ${inbound ? 'source' : 'destination'}; ${FIX}`,
     );
   }
+}
+
+/**
+ * A blocklist policy is trusted only when it is wired as unifi-mcp makes it:
+ * BLOCK, on its zone pair, matching the blocklist (not its opposite) on the
+ * expected side. A policy that only has the name is refused, never used or
+ * deleted.
+ */
+function checkPolicy(
+  p: FirewallPolicy,
+  direction: Direction,
+  list: TrafficList,
+  zones: Zones,
+): asserts p is FirewallPolicy & { id: string } {
+  if (p.id === undefined) throw new Error(`"${p.name}" has no id in the official API; ${FIX}`);
+  if (p.action.type !== 'BLOCK') throw new Error(`"${p.name}" is not a BLOCK policy; ${FIX}`);
+  assertZonePair(p, direction, zones);
+  assertMatchesList(p, direction, list);
 }
 
 function findBlocklist(state: FirewallState): Blocklist {

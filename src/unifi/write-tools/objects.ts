@@ -103,6 +103,22 @@ export function secretsIn(value: unknown, found: string[] = []): string[] {
   return found;
 }
 
+const eitherSecret = (key: string, a: unknown, b: unknown): boolean =>
+  isSecret(key, a) || isSecret(key, b);
+
+/** How a secret field changed: never its value, only "changed" or "removed". */
+function secretChange(a: unknown, b: unknown): Change | undefined {
+  if (same(a, b)) return undefined;
+  return a == null ? 'removed' : 'changed';
+}
+
+/** How a plain field changed, with secrets inside an array or object redacted. */
+function valueChange(a: unknown, b: unknown): Change | undefined {
+  if (same(a, b)) return undefined;
+  const [rb, ra] = [redact(b), redact(a)];
+  return same(rb, ra) ? 'changed' : { before: rb ?? null, after: ra ?? null };
+}
+
 /**
  * The fields that differ, by dotted path, with before → after. Arrays count
  * as one field. A secret, or a value that only differs inside a secret, shows
@@ -113,18 +129,13 @@ export function diff(before: Plain, after: Plain, prefix = ''): Record<string, C
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const b = before[key];
     const a = after[key];
-    const path = prefix + key;
-    if (isSecret(key, a) || isSecret(key, b)) {
-      if (!same(a, b)) out[path] = a == null ? 'removed' : 'changed';
+    const secret = eitherSecret(key, a, b);
+    if (!secret && isPlain(b) && isPlain(a)) {
+      Object.assign(out, diff(b, a, `${prefix}${key}.`));
       continue;
     }
-    if (isPlain(b) && isPlain(a)) {
-      Object.assign(out, diff(b, a, `${path}.`));
-      continue;
-    }
-    if (same(a, b)) continue;
-    const [rb, ra] = [redact(b), redact(a)];
-    out[path] = same(rb, ra) ? 'changed' : { before: rb ?? null, after: ra ?? null };
+    const change = secret ? secretChange(a, b) : valueChange(a, b);
+    if (change !== undefined) out[prefix + key] = change;
   }
   return out;
 }
