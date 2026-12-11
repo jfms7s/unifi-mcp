@@ -67,7 +67,7 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-  # eng-metrics-lab (report-only): duplication, complexity, dead code and coverage; the
+  # eng-metrics-lab quality gate (blocking ratchet): duplication, complexity, CRAP, dead code and coverage; the
   # collector picks up the quality-report artifact. Runs on a red test job too (coverage is
   # then null) so the report is still published.
   quality:
@@ -88,9 +88,10 @@ jobs:
           merge-multiple: true
           path: .quality
         continue-on-error: true
-      - name: Code quality (report-only)
-        uses: jfms7s/eng-metrics-lab/action@961b196f18ec58c1fc42cdd0e7e000094a39f545 # v0.4.0
-        continue-on-error: true
+      - name: Code quality gate
+        uses: jfms7s/eng-metrics-lab/action@57f15dce9279b2d7c082883380d51f7b9eb723e4 # v0.5.0
+        with:
+          image: ghcr.io/jfms7s/quality-report:0.5.0@sha256:e71936c03ba63e7df2dc59178ce4cc351d95b58eecba936d5aaacb5ac4f93779
 
   # Runs on every event, pull requests included, with no registry login and no
   # push: builds the amd64 image, starts it with dummy env (UNIFI_URL points at
