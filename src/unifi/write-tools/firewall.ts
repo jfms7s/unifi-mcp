@@ -26,7 +26,7 @@ import { diff, protectedNetworkTarget, type Plain } from './objects.js';
 /** GET fields the `Create or update firewall policy` schema has no place for. */
 const POLICY_READ_ONLY = ['id', 'metadata', 'index'] as const;
 
-/** The R20 narrowing, in the README's terms. */
+/** How a zone-only side is narrowed, in the README's terms. */
 const ZONE_NOTE =
   "A side that is a zone alone reaches every network in it, and UniFi's Internal zone holds every LAN. So a policy on a zone holding a protected network (UNIFI_MCP_PROTECTED_NETWORKS, pi-cluster by default) is confirm-level unless its filters provably exclude it: a NETWORK filter naming only other networks the console has, or IPv4 addresses, ranges or subnets (directly or through an IPv4 traffic matching list) outside the protected subnets. Addresses that overlap a protected subnet are confirm-level in any zone. Anything the guard cannot place leans to confirm: an unknown zone, list or network id, an IPv6 address, an opposite match, or a MAC, port or other filter, which counts as the whole zone.";
 

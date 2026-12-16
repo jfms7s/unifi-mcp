@@ -17,7 +17,7 @@ const deviceRow = (d: OfficialDevice) =>
  * One guarded device change. The guard reads fresh facts for each call: the
  * known clients (connected, and offline ones where they were last seen) and
  * every device's uplink from stat/device, so a port or device upstream of a
- * protected client is placed (R15). The scope itself is cached.
+ * protected client is placed. The scope itself is cached.
  */
 async function change(
   deps: WriteDeps,

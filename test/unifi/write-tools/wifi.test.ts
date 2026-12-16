@@ -155,7 +155,7 @@ describe('unifi_update_wifi', () => {
       },
     });
     noSecrets(out);
-    // presharedKeys is itself a secret name (R22), so the whole list shows as changed.
+    // presharedKeys is itself a secret name, so the whole list shows as changed.
     expect(out).toMatchObject({
       preview: { changes: { 'securityConfiguration.presharedKeys': 'changed' } },
     });

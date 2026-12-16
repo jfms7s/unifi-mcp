@@ -1,5 +1,5 @@
 // Where a zone policy reaches, for the guard: the networks and addresses each
-// side can match (R14, R19). A side that is a zone alone matches every network
+// side can match. A side that is a zone alone matches every network
 // in the zone; a filter the code can place narrows it; anything else falls back
 // to the whole zone (the zone bounds every filter) or, when even the zone is
 // unknown, is reported as unplaced so the change leans to confirm.

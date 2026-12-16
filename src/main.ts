@@ -45,8 +45,7 @@ function logStartup(config: UnifiMcpConfig, toolCount: number, log: MainDeps['lo
   }
 }
 
-// PID 1 in a container gets no default signal disposition: without these
-// handlers SIGTERM is ignored and every rollout waits out the grace period.
+// PID 1 ignores SIGTERM without a handler.
 function exitOnSignals(http: HttpHandle, deps: MainDeps): void {
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     deps.onSignal(signal, () => {

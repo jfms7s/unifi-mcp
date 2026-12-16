@@ -34,7 +34,7 @@ const DMZ_OUT = userPolicy(
   ZONES.dmz,
   ZONES.external,
 );
-/** A user-defined Internal → External block: Internal holds pi-cluster (R19). */
+/** A user-defined Internal → External block: Internal holds pi-cluster. */
 const LAN_OUT = userPolicy(
   '11111111-0000-4000-8000-000000000002',
   'lan-out',

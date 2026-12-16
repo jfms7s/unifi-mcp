@@ -1,4 +1,4 @@
-// stat/device is not in the live capture (Task 3 recorded stat/device-basic,
+// stat/device is not in the live capture (the capture has stat/device-basic,
 // which carries no uplink). These bodies are hand-made in stat/device's shape
 // (`uplink.uplink_mac` / `uplink.uplink_remote_port`, plus fields unifi-mcp
 // ignores) for the four fixture devices: 1 udm, 2 usw, 1 uap.

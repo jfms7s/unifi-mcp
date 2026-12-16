@@ -56,7 +56,7 @@ export const WRITE_TOOL_NAMES = [
   'unifi_unblock_ip',
 ] as const;
 
-/** The change tools. Every change runs through guard.ts; Task 14 wires them in, unless read-only. */
+/** The change tools. Every change runs through guard.ts. */
 export function createWriteTools(deps: WriteDeps): ToolDefinition[] {
   return [
     ...createClientWriteTools(deps),

@@ -14,7 +14,7 @@ export type Change = { before: unknown; after: unknown } | 'changed' | 'removed'
 const REDACTED = '<redacted>';
 
 /**
- * Secret names (ruling R22: a superset of v0.2.0's redaction, minus booleans
+ * Secret names (a superset of v0.2.0's redaction, minus booleans
  * and numbers). A name is secret if, after any leading `bypass`, it contains
  * pass, secret, psk, token, privatekey, apikey or sharedkey (`adminPass`,
  * `radiusSecret`, `wpaPsk`, `pskMode`, `authToken`); or it is `key` or ends in

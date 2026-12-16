@@ -83,8 +83,6 @@ export function createScrubMap(): ScrubMap {
   };
 }
 
-// ---------------------------------------------------------------- patterns
-
 const MAC_RE = /(?<![0-9a-f])(?:[0-9a-f]{2}:){5}[0-9a-f]{2}(?![0-9a-f])/gi;
 const ONE_MAC_RE = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
 const HAS_MAC_RE = /(?:[0-9a-f]{2}:){5}[0-9a-f]{2}/i;
@@ -162,8 +160,6 @@ const PARAM_KINDS: Record<string, NameKind> = {
 const ACCOUNT_PARAMS = new Set(['ADMIN', 'USER']);
 const DEVICE_TYPES = new Set(['uap', 'usw', 'ugw', 'udm', 'uxg', 'ucg', 'udr']);
 const CONSOLE_TYPES = new Set(['ugw', 'udm', 'uxg', 'ucg', 'udr']);
-
-// ---------------------------------------------------------------- fakes
 
 const hex = (n: number, width: number) => n.toString(16).padStart(width, '0');
 
@@ -246,8 +242,6 @@ function mapId(map: ScrubMap, id: string): string {
 function isFakeName(name: string): boolean {
   return /^(?:client|device|ssid|user)-\d+$/.test(name);
 }
-
-// ---------------------------------------------------------------- learning
 
 function realMacOf(record: Record<string, unknown>): string | undefined {
   for (const key of ['mac', 'macAddress', 'id']) {
@@ -384,8 +378,6 @@ function learnValue(value: unknown, map: ScrubMap, parentKey: string | undefined
 export function prime(value: unknown, map: ScrubMap): void {
   learnValue(value, map, undefined);
 }
-
-// ---------------------------------------------------------------- rewriting
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

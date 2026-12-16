@@ -474,7 +474,7 @@ describe('guarded through the MCP SDK argument parsing', () => {
   });
 });
 
-// Ruling R15: ports and devices are placed by the devices' own uplinks
+// Ports and devices are placed by the devices' own uplinks
 // (stat/device), not only by which switch port a client reports.
 describe('touchesProtected with device uplinks (R15)', () => {
   const AP = 'e33e2aae-6aed-34d1-91ee-782990063b83';

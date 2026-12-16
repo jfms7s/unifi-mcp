@@ -1,7 +1,7 @@
 // What every firewall write tool reads first, and the lookups and refusals
 // they share. Reading the zones and policies first means a console with
 // Zone-Based Firewall off answers every firewall tool with the zbf-disabled
-// message (Review Focus 5) before anything is sent.
+// message before anything is sent.
 
 import { z } from 'zod';
 import type { FirewallNames } from '../firewall-view.js';

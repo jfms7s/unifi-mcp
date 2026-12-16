@@ -130,7 +130,7 @@ const radioStatsSchema = z.object({
 });
 
 /**
- * stat/device for the guard (R15): only where each device hangs. An offline
+ * stat/device for the guard: only where each device hangs. An offline
  * device keeps only `last_uplink`; a gateway's uplink is the WAN and names no
  * parent. Ports and radios are not read, so a change there never stops a write.
  */

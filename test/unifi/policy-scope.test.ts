@@ -1,4 +1,4 @@
-// Placing a zone policy for the guard (R14, R19): which networks and
+// Placing a zone policy for the guard: which networks and
 // addresses each side can match, built from the live ZBF capture, where the
 // Internal zone holds Default, IoT and pi-cluster.
 import { beforeAll, describe, expect, it } from 'vitest';

@@ -19,12 +19,7 @@ export async function startHttp(
 ): Promise<HttpHandle> {
   const app = express();
 
-  // Deliberately before bearerAuth and deliberately contentless: a Kubernetes
-  // probe cannot present a token, and /mcp answers an unauthenticated request
-  // with 401, which a probe reads as a failing container. Reaching here proves
-  // the event loop is still serving -- it says nothing about UniFi, and
-  // must never report on it, since that would take the pod down for an outage
-  // outside it.
+  // Before bearerAuth and contentless on purpose: probes carry no token and must not depend on UniFi.
   app.get('/healthz', (_request, response) => {
     response.type('text/plain').send('ok');
   });
@@ -58,8 +53,7 @@ export async function startHttp(
     close: () =>
       new Promise<void>((resolve, reject) => {
         listener.close((error) => (error ? reject(error) : resolve()));
-        // close() alone stops new connections but waits for keep-alive ones to
-        // go idle on their own, which a polling MCP client may never do.
+        // close() alone waits for keep-alive connections to go idle.
         listener.closeIdleConnections();
       }),
   };
