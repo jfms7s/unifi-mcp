@@ -149,7 +149,8 @@ describe('writes on two sites through buildTools', () => {
           together = true;
           release();
         }
-        await Promise.race([both, new Promise((r) => setTimeout(r, 2000))]);
+        // Waits for the other site's read; if the two loads were serial this hangs and the test times out.
+        await both;
         const body =
           ref === 'branch'
             ? withoutPiCluster('legacy-rest-networkconf')
