@@ -23,6 +23,22 @@ describe('isAuthorized', () => {
     expect(isAuthorized('Basic s3cret', 's3cret')).toBe(false);
   });
 
+  it('rejects a prefix before the Bearer scheme', () => {
+    expect(isAuthorized('X Bearer s3cret', 's3cret')).toBe(false);
+    expect(isAuthorized('xBearer s3cret', 's3cret')).toBe(false);
+  });
+
+  it('strips whitespace around the header and the token', () => {
+    expect(isAuthorized('  Bearer s3cret', 's3cret')).toBe(true);
+    expect(isAuthorized('Bearer s3cret  ', 's3cret')).toBe(true);
+    expect(isAuthorized('Bearer    s3cret\t', 's3cret')).toBe(true);
+  });
+
+  it('rejects a bearer scheme with no token', () => {
+    expect(isAuthorized('Bearer', 's3cret')).toBe(false);
+    expect(isAuthorized('Bearer ', 's3cret')).toBe(false);
+  });
+
   it('accepts a case-insensitive scheme', () => {
     expect(isAuthorized('bearer s3cret', 's3cret')).toBe(true);
   });
