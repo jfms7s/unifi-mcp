@@ -351,6 +351,50 @@ describe('the text of what it cannot place', () => {
     ).toEqual(['the policy\'s source match {"type":"WILDCARD"}']);
   });
 
+  it('reads an item as an address only when its type and fields fit', () => {
+    const placed = (...items: TrafficList['items']) => {
+      const t = policyTarget(
+        [
+          {
+            source: { zoneId: EXTERNAL, trafficFilter: viaList('l') },
+            destination: { zoneId: EXTERNAL },
+          },
+        ],
+        ctx([list('l', items)]),
+      );
+      return { addresses: t.sourceAddresses, unplaced: t.unplaced };
+    };
+    expect(
+      placed(
+        { type: 'IP_ADDRESS', value: '192.0.2.1' },
+        { type: 'SUBNET', value: '198.51.100.0/24' },
+        { type: 'IP_ADDRESS_RANGE', start: '203.0.113.1', stop: '203.0.113.9' },
+      ),
+    ).toEqual({
+      addresses: ['192.0.2.1', '198.51.100.0/24', '203.0.113.1-203.0.113.9'],
+      unplaced: [],
+    });
+    const bad: TrafficList['items'] = [
+      { type: 'IP_ADDRESS' },
+      { type: 'SUBNET' },
+      { type: 'IP_ADDRESS', value: 7 },
+      { type: 'SUBNET', value: 24 },
+      { type: 'PORT_NUMBER', value: '192.0.2.2' },
+      { type: 'IP_ADDRESS_RANGE', value: '192.0.2.3' },
+      { type: 'IP_ADDRESS_RANGE', start: '192.0.2.4' },
+      { type: 'IP_ADDRESS_RANGE', stop: '192.0.2.5' },
+      { type: 'IP_ADDRESS_RANGE', start: 4, stop: '192.0.2.6' },
+      { type: 'IP_ADDRESS_RANGE', start: '192.0.2.7', stop: 8 },
+      { type: 'IP_ADDRESS', start: '192.0.2.9', stop: '192.0.2.10' },
+    ];
+    for (const item of bad) {
+      expect(placed(item), JSON.stringify(item)).toEqual({
+        addresses: [],
+        unplaced: [`the policy's source match ${JSON.stringify(item)}`],
+      });
+    }
+  });
+
   it('keeps known networks and unplaces the rest of a mixed NETWORK filter', () => {
     const t = policyTarget(
       [

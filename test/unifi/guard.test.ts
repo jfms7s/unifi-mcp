@@ -697,3 +697,215 @@ describe('touchesProtected with device uplinks (R15)', () => {
     expect(out).toMatchObject({ warning: expect.stringMatching(/feeds device-2/) });
   });
 });
+
+// Boundary and fallback cases on a hand-built scope (documentation addresses only),
+// so each edge is pinned without the live capture.
+describe('touchesProtected edges on a small hand-built scope', () => {
+  const NET = 'net-lab';
+  const DEV_A = 'dev-a';
+  const DEV_B = 'dev-b';
+  const MAC_A = '02:00:00:00:00:11';
+  const MAC_B = '02:00:00:00:00:12';
+  const MAC_C = '02:00:00:00:00:13';
+  /** 192.0.2.64/26 is 192.0.2.64 to 192.0.2.127. */
+  const small = (): ProtectedScope => ({
+    networkIds: new Set([NET]),
+    subnets: [{ cidr: '192.0.2.64/26', network: 'lab' }],
+    gatewayDeviceIds: new Set(),
+    uplinkDeviceIds: new Set(),
+    devices: new Map([
+      [DEV_A, { mac: MAC_A, name: 'switch-a' }],
+      [DEV_B, { mac: MAC_B, name: 'switch-b' }],
+    ]),
+    networkNames: new Map([[NET, 'lab']]),
+  });
+  const ip = (value: string): Target => ({ kind: 'ip', ip: value });
+  const check = (target: Target, s = small(), c: KnownClient[] = [], l: DeviceLink[] = []) =>
+    touchesProtected(target, s, c, l);
+
+  it('an address is inside from the first to the last address of the subnet, not beside it', () => {
+    expect(check(ip('192.0.2.64'))).toMatch(/inside lab/);
+    expect(check(ip('192.0.2.127'))).toMatch(/inside lab/);
+    expect(check(ip('192.0.2.63'))).toBeUndefined();
+    expect(check(ip('192.0.2.128'))).toBeUndefined();
+  });
+
+  it('a CIDR touching the subnet only at an edge address overlaps it', () => {
+    expect(check(ip('192.0.2.64/32'))).toMatch(/overlaps lab/);
+    expect(check(ip('192.0.2.127/32'))).toMatch(/overlaps lab/);
+    expect(check(ip('192.0.2.63/32'))).toBeUndefined();
+    expect(check(ip('192.0.2.128/32'))).toBeUndefined();
+    expect(check(ip('192.0.2.0/26'))).toBeUndefined();
+    expect(check(ip('192.0.2.128/26'))).toBeUndefined();
+    expect(check(ip('192.0.2.0/25'))).toMatch(/overlaps lab/);
+  });
+
+  it('a policy address range touching the subnet only at an edge is inside it', () => {
+    const policy = (address: string): Target => ({
+      kind: 'policy',
+      sourceNetworkIds: [],
+      destNetworkIds: [],
+      destAddresses: [address],
+    });
+    expect(check(policy('192.0.2.0-192.0.2.64'))).toMatch(/destination matches/);
+    expect(check(policy('192.0.2.127-192.0.2.255'))).toMatch(/destination matches/);
+    expect(check(policy('192.0.2.0-192.0.2.63'))).toBeUndefined();
+    expect(check(policy('192.0.2.128-192.0.2.255'))).toBeUndefined();
+  });
+
+  it('rejects an octet above 255 and a prefix outside 0..32 instead of parsing a range', () => {
+    const cant = /not an IPv4 address unifi-mcp can place/;
+    expect(check(ip('300.1.1.1'))).toMatch(cant);
+    expect(check(ip('192.0.2.256'))).toMatch(cant);
+    expect(check(ip('192.0.2.0/33'))).toMatch(cant);
+    expect(check(ip('192.0.2.0/-1'))).toMatch(cant);
+    // The edges themselves are valid.
+    expect(check(ip('255.255.255.255'))).toBeUndefined();
+    expect(check(ip('192.0.2.63/32'))).toBeUndefined();
+    expect(check(ip('192.0.2.64/32'))).toMatch(/overlaps lab/);
+    expect(check(ip('0.0.0.0/0'))).toMatch(/overlaps lab/);
+    expect(
+      check({
+        kind: 'policy',
+        sourceNetworkIds: [],
+        destNetworkIds: [],
+        sourceAddresses: ['10.0.0.0/33'],
+      }),
+    ).toMatch(/can't place the policy's source address 10\.0\.0\.0\/33/);
+  });
+
+  describe('a protected network whose gateway subnet is malformed is refused', () => {
+    it.each(['192.168.0.1/33', '192.168.0.1/-1', '192.168.0.1', '192.168.0.1/x', '300.168.0.1/24'])(
+      '%s',
+      async (subnet) => {
+        const deps = readDeps();
+        const site = await deps.sites.resolve();
+        const nets = await deps.legacy.networkConf(site.ref);
+        const legacy = {
+          ...deps.legacy,
+          networkConf: async () =>
+            nets.map((n) => (n.name === 'pi-cluster' ? { ...n, ip_subnet: subnet } : n)),
+        };
+        await expect(loadProtectedScope(['pi-cluster'], { ...deps, legacy }, site)).rejects.toThrow(
+          /pi-cluster.*subnet/,
+        );
+      },
+    );
+
+    it.each([
+      ['192.168.0.1/32', '192.168.0.1/32'],
+      ['192.168.0.77/0', '0.0.0.0/0'],
+    ])('but %s is a valid edge prefix', async (subnet, cidr) => {
+      const deps = readDeps();
+      const site = await deps.sites.resolve();
+      const nets = await deps.legacy.networkConf(site.ref);
+      const legacy = {
+        ...deps.legacy,
+        networkConf: async () =>
+          nets.map((n) => (n.name === 'pi-cluster' ? { ...n, ip_subnet: subnet } : n)),
+      };
+      const s = await loadProtectedScope(['pi-cluster'], { ...deps, legacy }, site);
+      expect(s.subnets).toEqual([{ cidr, network: 'pi-cluster' }]);
+    });
+  });
+
+  it('a port on a device marked as an uplink with nothing known on it could be its uplink', () => {
+    const s = small();
+    s.uplinkDeviceIds.add(DEV_A).add(MAC_A);
+    expect(check({ kind: 'port', deviceId: DEV_A, portIdx: 9 }, s)).toMatch(
+      /^port 9 on switch-a has no known client and switch-a carries a protected network/,
+    );
+  });
+
+  it('a port on a device that carries protected clients without being marked is just as guarded', () => {
+    const s = small();
+    const clientOnPort3: KnownClient = {
+      id: 'c',
+      mac: '02:00:00:00:00:21',
+      name: 'lab-host',
+      ip: '192.0.2.70',
+      blocked: false,
+      connected: true,
+      uplinkMac: MAC_A,
+      uplinkPort: 3,
+    };
+    expect(s.uplinkDeviceIds.size).toBe(0);
+    expect(check({ kind: 'port', deviceId: DEV_A, portIdx: 9 }, s, [clientOnPort3])).toMatch(
+      /^port 9 on switch-a has no known client and switch-a carries a protected network/,
+    );
+    // Restarting it needs confirm too.
+    expect(check({ kind: 'device', id: DEV_A }, s, [clientOnPort3])).toMatch(
+      /^switch-a carries lab-host/,
+    );
+  });
+
+  it('a device that carries nothing leaves an empty port easy', () => {
+    expect(check({ kind: 'port', deviceId: DEV_A, portIdx: 9 })).toBeUndefined();
+  });
+
+  it('a cyclic uplink graph with nothing protected on it ends and stays easy', () => {
+    const cycle: DeviceLink[] = [
+      { mac: MAC_A, name: 'switch-a', uplinkMac: MAC_B, uplinkPort: 1 },
+      { mac: MAC_B, name: 'switch-b', uplinkMac: MAC_A, uplinkPort: 1 },
+    ];
+    expect(check({ kind: 'device', id: DEV_A }, small(), [], cycle)).toBeUndefined();
+    expect(
+      check({ kind: 'port', deviceId: DEV_A, portIdx: 1 }, small(), [], cycle),
+    ).toBeUndefined();
+    // A third device off a self-loop too.
+    const self: DeviceLink[] = [
+      { mac: MAC_A, name: 'switch-a', uplinkMac: MAC_A, uplinkPort: 1 },
+      { mac: MAC_C, name: 'switch-c', uplinkMac: MAC_A, uplinkPort: 2 },
+    ];
+    expect(check({ kind: 'device', id: DEV_A }, small(), [], self)).toBeUndefined();
+  });
+});
+
+describe('guarded wraps only a confirmed change that carries a warning', () => {
+  const small: ProtectedScope = {
+    networkIds: new Set(['n']),
+    subnets: [{ cidr: '192.0.2.64/26', network: 'lab' }],
+    gatewayDeviceIds: new Set(),
+    uplinkDeviceIds: new Set(),
+    devices: new Map(),
+    networkNames: new Map([['n', 'lab']]),
+  };
+  const run = <T>(value: T, target: Target) =>
+    guarded(
+      {
+        level: 'confirm',
+        target,
+        confirm: true,
+        preview: async () => ({}),
+        run: async () => value,
+      },
+      small,
+      [],
+    );
+  const hit: Target = { kind: 'ip', ip: '192.0.2.70' };
+  const miss: Target = { kind: 'ip', ip: '192.0.2.5' };
+
+  it('with no warning the result comes back as it is, not copied or wrapped', async () => {
+    const object = { done: true };
+    expect(await run(object, miss)).toBe(object);
+    const list = [1, 2];
+    expect(await run(list, miss)).toBe(list);
+    expect(await run(null, miss)).toBeNull();
+    expect(await run(undefined, miss)).toBeUndefined();
+    expect(Object.keys((await run({ done: true }, miss)) as object)).toEqual(['done']);
+  });
+
+  it('with a warning an object gets the warning beside its fields', async () => {
+    expect(await run({ done: true }, hit)).toEqual({
+      done: true,
+      warning: expect.stringContaining(WARNING),
+    });
+  });
+
+  it('with a warning a null, array or string result is wrapped', async () => {
+    const warning = expect.stringContaining(WARNING);
+    expect(await run(null, hit)).toEqual({ result: null, warning });
+    expect(await run([1], hit)).toEqual({ result: [1], warning });
+    expect(await run('ok', hit)).toEqual({ result: 'ok', warning });
+  });
+});
