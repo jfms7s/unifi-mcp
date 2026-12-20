@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { UnifiApiError } from '../../src/http/errors.js';
 import { createEndpointGuard } from '../../src/unifi/endpoint-guard.js';
 import { legacyEnvelope, healthSchema } from '../../src/unifi/schemas.js';
 import {
@@ -73,5 +74,34 @@ describe('endpoint guard', () => {
     const error = await failure(call());
     expect(error.kind).toBe('status');
     expect(error.status).toBe(500);
+  });
+
+  const failing = (error: unknown) =>
+    createEndpointGuard({
+      request: async () => {
+        throw error;
+      },
+    } as never).call({
+      api: 'legacy',
+      ref: 'default',
+      method: 'GET',
+      endpoint: 'stat/health',
+      schema: legacyEnvelope(healthSchema),
+    });
+
+  it('passes an error that is not a UnifiApiError through untouched', async () => {
+    const boom = new TypeError('socket hang up');
+    await expect(failing(boom)).rejects.toBe(boom);
+  });
+
+  it('passes a timeout through even when it carries a 404 status', async () => {
+    const timeout = new UnifiApiError({
+      kind: 'timeout',
+      method: 'GET',
+      path: '/s/default/stat/health',
+      status: 404,
+      detail: 'slow',
+    });
+    await expect(failing(timeout)).rejects.toBe(timeout);
   });
 });
