@@ -120,6 +120,16 @@ describe('unifi_update_network', () => {
     });
   });
 
+  it('a move to another firewall zone says what may change', async () => {
+    const { call, writes } = withDetails();
+    const out = (await call('unifi_update_network', {
+      network: 'IoT',
+      zoneId: 'aaaaaaaa-0000-4000-8000-000000000002',
+    })) as Out;
+    expect(writes).toEqual([]);
+    expect(out.warning).toContain('IoT moves to another firewall zone');
+  });
+
   it('with confirm PUTs the whole merged object, minus id, metadata and default', async () => {
     const { call, writes } = withDetails();
     const out = await call('unifi_update_network', {

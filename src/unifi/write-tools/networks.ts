@@ -8,6 +8,7 @@ import { compact } from '../shape.js';
 import type { Site } from '../sites.js';
 import { partial, write, type WriteDeps } from './common.js';
 import { easyCreate } from './easy-create.js';
+import { zoneMoveExposure } from './firewall-exposure.js';
 import { wholeUpdate, type Plain } from './objects.js';
 
 /**
@@ -124,6 +125,7 @@ export function createNetworkWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             target: { kind: 'network', id: n.id },
+            exposure: zoneMoveExposure('zoneId' in changes ? [n.id] : [], { networks: [n] }),
             confirm,
             preview: async () => ({ would: 'update network', network: n.name, changes }),
             run: async () => {

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ZONES, ordering, policies, trafficLists, userPolicy, zones } from './firewall-fixtures.js';
+import {
+  NETS,
+  ZONES,
+  ordering,
+  policies,
+  trafficLists,
+  userPolicy,
+  zones,
+} from './firewall-fixtures.js';
 import { useWriteConsole, type Out } from './harness.js';
 
 const { setup } = useWriteConsole();
@@ -66,10 +74,8 @@ describe('creating a policy that opens the network', () => {
     });
     const out = (await call('unifi_create_firewall_policy', args)) as Out;
     expect(writes).toEqual([]);
-    // The live capture's IPS auto-blocks share the zone pair, so they are named too.
-    expect(out.warning).toContain(
-      `${OPENS} traffic from External can reach Internal (192.0.2.10).`,
-    );
+    // The live capture's IPS auto-blocks share the zone pair; they have no id and don't count.
+    expect(out.warning).toBe(`${OPENS} traffic from External can reach Internal (192.0.2.10).`);
     await call('unifi_create_firewall_policy', { ...args, confirm: true });
     expect(writes).toHaveLength(1);
   });
@@ -99,6 +105,40 @@ describe('creating a policy that opens the network', () => {
     const { call, writes } = setup(withPolicies());
     await call('unifi_create_firewall_policy', create(source, destination, extra));
     expect(writes).toHaveLength(1);
+  });
+
+  it.each([
+    ['Internal', { trafficFilter: address('192.0.2.10') }],
+    ['Hotspot', {}],
+  ])('ALLOW %s to External is easy beside the IPS auto-blocks', async (zone, filter) => {
+    const { call, writes } = setup(withPolicies());
+    const source = { zone, ...filter };
+    await call('unifi_create_firewall_policy', create(zone, 'External', { source }));
+    expect(writes).toHaveLength(1);
+  });
+
+  it('enabling an ALLOW to External is easy beside the IPS auto-blocks', async () => {
+    const off = userPolicy(id(9), 'out', ZONES.hotspot, ZONES.external, {
+      ...ALLOW,
+      enabled: false,
+    });
+    const { call, writes } = setup(withPolicies(off));
+    await call('unifi_set_firewall_policy_enabled', { policy: 'out', enabled: true });
+    expect(writes).toHaveLength(1);
+  });
+
+  it('a custom zone named Internal is not trusted', async () => {
+    const lookalike = { ...CUSTOM, id: id(91), name: 'Internal' };
+    const opts = {
+      fixtures: {
+        'official-firewall-zones': zones(lookalike),
+      },
+    };
+    const warning = await refused(opts, 'unifi_create_firewall_policy', {
+      ...create('Internal', 'Gateway'),
+      source: { zone: lookalike.id },
+    });
+    expect(warning).toContain(`${OPENS} traffic from Internal can reach Gateway.`);
   });
 
   it('an ALLOW in a zone pair with a BLOCK may override it', async () => {
@@ -141,6 +181,29 @@ describe('removing a block', () => {
     expect(warning).toBe(`${OPENS} traffic from External can reach Gateway.`);
   });
 
+  const UNKNOWN = { action: { type: 'SOMETHING_NEW' } };
+
+  it('an action unifi-mcp does not know may allow', async () => {
+    const off = userPolicy(id(7), 'new', ZONES.external, ZONES.gateway, {
+      ...UNKNOWN,
+      enabled: false,
+    });
+    const warning = await refused(withPolicies(off), 'unifi_set_firewall_policy_enabled', {
+      policy: 'new',
+      enabled: true,
+    });
+    expect(warning).toContain(`${OPENS} traffic from External can reach Gateway.`);
+  });
+
+  it('an action unifi-mcp does not know may block', async () => {
+    const on = userPolicy(id(7), 'new', ZONES.dmz, ZONES.external, UNKNOWN);
+    const warning = await refused(withPolicies(on), 'unifi_set_firewall_policy_enabled', {
+      policy: 'new',
+      enabled: false,
+    });
+    expect(warning).toContain(`${UNBLOCKS} traffic from Dmz to External`);
+  });
+
   it('delete and update name the block they remove', async () => {
     for (const [tool, args] of [
       ['unifi_delete_firewall_policy', {}],
@@ -180,6 +243,61 @@ describe('removing a block', () => {
     );
     expect(warning).toContain(`${OPENS} traffic from External can reach Gateway.`);
     expect(warning).toContain(`${UNBLOCKS} traffic from External to Gateway`);
+  });
+
+  it('a reorder that moves an ALLOW ahead of the system-defined policies says so', async () => {
+    const web = userPolicy(id(8), 'web', ZONES.dmz, ZONES.external, ALLOW);
+    const base = withPolicies(web);
+    const warning = await refused(
+      {
+        fixtures: {
+          ...base.fixtures,
+          'official-firewall-policies-ordering': ordering([], [id(8)]),
+        },
+      },
+      'unifi_reorder_firewall_policies',
+      {
+        sourceZone: 'Dmz',
+        destinationZone: 'External',
+        beforeSystemDefined: ['web'],
+        afterSystemDefined: [],
+      },
+    );
+    expect(warning).toBe(
+      `${UNBLOCKS} traffic from Dmz to External that a system-defined policy blocks may now pass.`,
+    );
+  });
+
+  it('every opening is named, first; only the removed blocks are cut short', async () => {
+    const five = [1, 2, 3, 4, 5];
+    const stops = five.map((n) =>
+      userPolicy(id(40 + n), `stop-${n}`, ZONES.external, ZONES.gateway),
+    );
+    const gos = five.map((n) =>
+      userPolicy(id(50 + n), `go-${n}`, ZONES.external, ZONES.gateway, {
+        ...ALLOW,
+        destination: { zoneId: ZONES.gateway, trafficFilter: address(`192.0.2.${n}`) },
+      }),
+    );
+    const base = withPolicies(...stops, ...gos);
+    const before = [...stops, ...gos].map((p) => String(p.id));
+    const warning = await refused(
+      {
+        fixtures: { ...base.fixtures, 'official-firewall-policies-ordering': ordering(before) },
+      },
+      'unifi_reorder_firewall_policies',
+      {
+        sourceZone: 'External',
+        destinationZone: 'Gateway',
+        beforeSystemDefined: [...gos, ...stops].map((p) => String(p.name)),
+      },
+    );
+    const opening = five.map(
+      (n) => `${OPENS} traffic from External can reach Gateway (192.0.2.${n}).`,
+    );
+    expect(warning.startsWith(`${opening.join(' ')} ${UNBLOCKS}`)).toBe(true);
+    expect(warning.split(UNBLOCKS)).toHaveLength(5);
+    expect(warning.endsWith(' And 1 more.')).toBe(true);
   });
 });
 
@@ -229,6 +347,54 @@ describe('traffic lists a policy refers to', () => {
     expect(warning).toContain(expected);
   });
 
+  it('deleting a list a BLOCK matches on names the block', async () => {
+    const warning = await refused(opts(using(false)), 'unifi_delete_traffic_list', {
+      trafficList: 'listed',
+    });
+    expect(warning).toContain(`${UNBLOCKS} traffic from External`);
+  });
+
+  it('widening the list of an ALLOW names the blocks it may override', async () => {
+    const stop = userPolicy(id(22), 'stop', ZONES.external, ZONES.gateway);
+    const base = opts(using(false, ALLOW));
+    const warning = await refused(
+      {
+        fixtures: {
+          ...base.fixtures,
+          'official-firewall-policies': policies(using(false, ALLOW), stop),
+        },
+      },
+      'unifi_update_traffic_list',
+      { trafficList: 'listed', items: [one, two, three] },
+    );
+    expect(warning).toContain('"stop"');
+  });
+
+  it('a later ALLOW that opens is named ahead of the removed blocks', async () => {
+    const stops = [1, 2, 3, 4, 5].map((n) =>
+      userPolicy(id(40 + n), `stop-${n}`, ZONES.dmz, ZONES.external),
+    );
+    const out = using(false, {
+      ...ALLOW,
+      id: id(23),
+      name: 'out',
+      source: { ...using(false).source!, zoneId: ZONES.dmz },
+      destination: { zoneId: ZONES.external },
+    });
+    const base = opts(out);
+    const warning = await refused(
+      {
+        fixtures: {
+          ...base.fixtures,
+          'official-firewall-policies': policies(...stops, out, using(false, ALLOW)),
+        },
+      },
+      'unifi_update_traffic_list',
+      { trafficList: 'listed', items: [one, two, three] },
+    );
+    expect(warning.startsWith(`${OPENS} traffic from External`)).toBe(true);
+  });
+
   it('adding to a BLOCK list names no exposure', async () => {
     const warning = await refused(opts(using(false)), 'unifi_update_traffic_list', {
       trafficList: 'listed',
@@ -270,6 +436,33 @@ describe('the blocklist', () => {
     },
   };
 
+  const allow = userPolicy(id(33), 'from-listed', ZONES.external, ZONES.gateway, {
+    ...ALLOW,
+    source: { zoneId: ZONES.external, trafficFilter: filter },
+  });
+
+  it.each([
+    ['the blocklist is complete', [...opts.fixtures['official-firewall-policies'].data, allow]],
+    ['its policies are still to be created', [allow]],
+  ])('blocking an address an ALLOW then matches says so: %s', async (_, rows) => {
+    const warning = await refused(
+      {
+        fixtures: {
+          ...opts.fixtures,
+          'official-firewall-policies': {
+            ...opts.fixtures['official-firewall-policies'],
+            data: rows,
+            count: rows.length,
+            totalCount: rows.length,
+          },
+        },
+      },
+      'unifi_block_ip',
+      { ip: '198.51.100.3' },
+    );
+    expect(warning).toContain(`${OPENS} traffic from External`);
+  });
+
   it('unblocking removes a block, so it needs confirm', async () => {
     const warning = await refused(opts, 'unifi_unblock_ip', { ip: '198.51.100.1' });
     expect(warning).toContain(UNBLOCKS);
@@ -285,6 +478,19 @@ describe('zone membership', () => {
       name: 'IoT zone',
       networks: ['IoT'],
     });
+    expect(warning).toContain('IoT moves to another firewall zone');
+  });
+
+  const taken = { ...CUSTOM, networkIds: [NETS.iot] };
+  const zoned = (zone: typeof taken | typeof CUSTOM) => ({
+    fixtures: { 'official-firewall-zones': zones(zone) },
+  });
+
+  it.each([
+    ['unifi_update_firewall_zone', CUSTOM, { networks: ['IoT'] }],
+    ['unifi_delete_firewall_zone', taken, {}],
+  ])('%s says which network moves', async (tool, zone, args) => {
+    const warning = await refused(zoned(zone), tool, { zone: 'Lab', ...args });
     expect(warning).toContain('IoT moves to another firewall zone');
   });
 

@@ -34,7 +34,7 @@ const UNBLOCKS = 'This removes a block:';
 
 /** Zones only trusted devices send from. Any other source, unknown ones too, is outside. */
 const TRUSTED_SOURCES = ['internal', 'gateway'];
-/** At most this many sentences; the rest are counted. */
+/** At most this many removed blocks are named; the rest are counted. Openings are never cut. */
 const SHOWN = 4;
 
 const actionType = (p: PolicyShape) => (p.action as { type?: unknown } | undefined)?.type;
@@ -85,18 +85,24 @@ const samePair = (a: PolicyShape, b: PolicyShape) =>
  */
 function overrides(p: PolicyShape, state: FirewallState): string[] {
   if (!isLive(p) || !mayAllow(p)) return [];
-  return state.policies
-    .filter((q) => isLive(q) && mayBlock(q) && q.metadata.origin !== 'SYSTEM_DEFINED')
-    .filter((q) => samePair(p, q) && (p.id === undefined || q.id !== p.id))
-    .map((q) => unblocks(q, state));
+  return (
+    state.policies
+      .filter((q) => isLive(q) && mayBlock(q) && q.metadata.origin !== 'SYSTEM_DEFINED')
+      // Without an id it is an IPS auto-block, not the user's: counted, they would make
+      // every ALLOW in their zone pairs need confirm.
+      .filter((q) => q.id !== undefined && q.id !== p.id && samePair(p, q))
+      .map((q) => unblocks(q, state))
+  );
 }
 
-/** The sentences as one text, each once; undefined when there is none. */
+/** The sentences as one text, each once, openings first; undefined when there is none. */
 function sentences(found: string[]): string | undefined {
   const all = [...new Set(found)];
   if (all.length === 0) return undefined;
-  const more = all.length > SHOWN ? ` And ${all.length - SHOWN} more.` : '';
-  return `${all.slice(0, SHOWN).join(' ')}${more}`;
+  const opened = all.filter((s) => s.startsWith(OPENS));
+  const unblocked = all.filter((s) => !s.startsWith(OPENS));
+  const more = unblocked.length > SHOWN ? ` And ${unblocked.length - SHOWN} more.` : '';
+  return `${[...opened, ...unblocked.slice(0, SHOWN)].join(' ')}${more}`;
 }
 
 /** The parts of a policy that decide what it lets through. */
@@ -216,7 +222,10 @@ export function listExposure(
 }
 
 /** What moving networks between firewall zones can open: the server can't tell, so it says so. */
-export function zoneMoveExposure(ids: string[], state: FirewallState): string | undefined {
+export function zoneMoveExposure(
+  ids: string[],
+  state: Pick<FirewallState, 'networks'>,
+): string | undefined {
   if (ids.length === 0) return undefined;
   const names = ids.map((id) => state.networks.find((n) => n.id === id)?.name ?? id).join(', ');
   return `This may open the network or remove a block: ${names} moves to another firewall zone, so different policies, blocks included, apply to it.`;
