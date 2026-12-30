@@ -8,7 +8,7 @@ import { itemAddress, namesOf, policiesUsing, type FirewallState } from './firew
 import { diff, type Plain } from './objects.js';
 
 /** A policy as the console returns it, or as an update or create would leave it. */
-export interface PolicyShape {
+interface PolicyShape {
   id?: unknown;
   name?: unknown;
   enabled?: unknown;
