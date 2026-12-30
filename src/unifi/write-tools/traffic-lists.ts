@@ -8,6 +8,7 @@ import { policyTarget, type PolicyTarget } from '../policy-scope.js';
 import { compact } from '../shape.js';
 import { write, type WriteDeps } from './common.js';
 import { itemAddress, mergeUpdate, policiesUsing, type FirewallState } from './firewall-common.js';
+import { listExposure } from './firewall-exposure.js';
 import { resolveFirewall } from './firewall-site.js';
 
 const LIST_READ_ONLY = ['id', 'metadata'] as const;
@@ -132,6 +133,7 @@ export function createTrafficListWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             target: listChangeTarget(list.items, after, list.type, using, state),
+            exposure: listExposure(list.id, list.items, after, state),
             confirm,
             preview: async () =>
               compact({
@@ -165,6 +167,7 @@ export function createTrafficListWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             target: listChangeTarget(list.items, [], list.type, using, state),
+            exposure: listExposure(list.id, list.items, [], state),
             confirm,
             preview: async () =>
               compact({

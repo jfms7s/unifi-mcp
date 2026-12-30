@@ -238,11 +238,11 @@ describe('unifi_block_ip once the blocklist exists', () => {
 });
 
 describe('unifi_unblock_ip', () => {
-  it('removes the IP with one PUT', async () => {
+  it('removes the IP with one PUT, once confirmed', async () => {
     const { call, writes } = setup(existing('198.51.100.1', '198.51.100.7'));
-    const out = await call('unifi_unblock_ip', { ip: '198.51.100.7' });
+    const out = await call('unifi_unblock_ip', { ip: '198.51.100.7', confirm: true });
     expect(writes).toEqual([putList('198.51.100.1')]);
-    expect(out).toEqual({ changed: 'unblocked', ip: '198.51.100.7', blocklist: 1 });
+    expect(out).toMatchObject({ changed: 'unblocked', ip: '198.51.100.7', blocklist: 1 });
   });
 
   it('an IP not listed, or no blocklist at all, is a no-op that says so', async () => {
@@ -315,8 +315,8 @@ describe('blocklist members compare as addresses, not strings (M7)', () => {
 
   it('unblock finds the member however it is written', async () => {
     const { call, writes } = setup(existing('198.51.100.1', '198.51.100.7', '203.0.113.0/24'));
-    await call('unifi_unblock_ip', { ip: '198.51.100.7/32' });
-    await call('unifi_unblock_ip', { ip: '203.0.113.200/24' });
+    await call('unifi_unblock_ip', { ip: '198.51.100.7/32', confirm: true });
+    await call('unifi_unblock_ip', { ip: '203.0.113.200/24', confirm: true });
     expect(writes.map((w) => (w.body as { items: Array<{ value: string }> }).items)).toEqual([
       [
         { type: 'IP_ADDRESS', value: '198.51.100.1' },

@@ -44,6 +44,8 @@ const LAN_OUT = userPolicy(
     enabled: false,
   },
 );
+const DMZ_UNBLOCKED =
+  'This removes a block: traffic from Dmz to External may no longer be blocked (Dmz → External: BLOCK all "dmz-out").';
 const WITH_USER = { fixtures: { 'official-firewall-policies': policies(DMZ_OUT, LAN_OUT) } };
 const POLICY_PATH = (id: string) => `${OFFICIAL_SITE}/firewall/policies/${id}`;
 const created = { officialReply: { id: '22222222-0000-4000-8000-000000000009' } };
@@ -366,11 +368,12 @@ describe('unifi_update_firewall_policy', () => {
 });
 
 describe('unifi_set_firewall_policy_enabled', () => {
-  it('is easy for a policy that reaches nothing protected', async () => {
+  it('disabling a BLOCK that reaches nothing protected: one PUT once confirmed', async () => {
     const { call, writes } = setup(WITH_USER);
     const out = await call('unifi_set_firewall_policy_enabled', {
       policy: 'dmz-out',
       enabled: false,
+      confirm: true,
     });
     expect(writes).toEqual([
       {
@@ -383,6 +386,7 @@ describe('unifi_set_firewall_policy_enabled', () => {
       changed: 'disabled',
       policy: 'dmz-out',
       rule: 'Dmz → External: BLOCK all "dmz-out" (disabled)',
+      warning: DMZ_UNBLOCKED,
     });
   });
 
@@ -423,6 +427,7 @@ describe('unifi_delete_firewall_policy', () => {
     const out = (await first.call('unifi_delete_firewall_policy', { policy: 'dmz-out' })) as Out;
     expect(first.writes).toEqual([]);
     expect(out).toEqual({
+      warning: DMZ_UNBLOCKED,
       preview: {
         would: 'delete firewall policy',
         policy: 'dmz-out',
@@ -575,13 +580,17 @@ describe('firewall zones', () => {
   const withCustom = { fixtures: { 'official-firewall-zones': zones(custom) } };
   const ZONE_PATH = `${OFFICIAL_SITE}/firewall/zones`;
 
-  it('create is easy for networks that are not protected: networks by name', async () => {
+  it('create with a network that is not protected: networks by name, once confirmed', async () => {
     const { call, writes } = setup(created);
-    const out = await call('unifi_create_firewall_zone', { name: 'IoT zone', networks: ['IoT'] });
+    const out = await call('unifi_create_firewall_zone', {
+      name: 'IoT zone',
+      networks: ['IoT'],
+      confirm: true,
+    });
     expect(writes).toEqual([
       { method: 'POST', path: ZONE_PATH, body: { name: 'IoT zone', networkIds: [NETS.iot] } },
     ]);
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       changed: 'created',
       zone: { id: '22222222-0000-4000-8000-000000000009', name: 'IoT zone', networks: ['IoT'] },
     });
