@@ -86,6 +86,17 @@ function protocolText(scope: PolicyLike['ipProtocolScope']): string {
   return `${version} ${not(f.matchOpposite)}${String(name ?? 'filtered').toLowerCase()}`;
 }
 
+/** One side for a sentence: `Internal (192.0.2.10)`, or the zone alone. */
+export function policySide(
+  side: { zoneId?: string; trafficFilter?: unknown },
+  names: FirewallNames,
+): string {
+  const zone =
+    side.zoneId === undefined ? 'an unnamed zone' : (names.zone(side.zoneId) ?? side.zoneId);
+  const filter = filterText(side.trafficFilter, names);
+  return filter ? `${zone} (${filter})` : zone;
+}
+
 /** `BLOCK from X to Y udp [INVALID] "name"`: everything but the zone pair. */
 export function policyMatch(p: PolicyLike, names: FirewallNames, opts: { name?: boolean } = {}) {
   const from = filterText(p.source?.trafficFilter, names);

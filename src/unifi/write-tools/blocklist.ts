@@ -12,6 +12,7 @@ import type { FirewallPolicy, TrafficList } from '../official.js';
 import { compact } from '../shape.js';
 import { write, type WriteDeps } from './common.js';
 import { findZone, loadFirewall, type FirewallState } from './firewall-common.js';
+import { listExposure } from './firewall-exposure.js';
 
 const BLOCKLIST = 'unifi-mcp blocklist';
 const INBOUND = 'unifi-mcp blocklist inbound';
@@ -241,6 +242,7 @@ export function createBlocklistWriteTools(deps: WriteDeps): ToolDefinition[] {
             {
               level: 'easy',
               reason: why,
+              exposure: listExposure(list.id, list.items, items, state),
               confirm,
               preview: async () => compact({ would: `block ${ip}`, reason, blocklist: BLOCKLIST }),
               run: async () => {
@@ -279,6 +281,10 @@ export function createBlocklistWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             reason: why,
+            exposure:
+              b.list && !listed
+                ? listExposure(b.list.id, b.list.items, [...b.list.items, itemFor(ip)], state)
+                : undefined,
             confirm,
             preview: async () =>
               compact({ would: `create the ${BLOCKLIST}, then block ${ip}`, reason, create }),
@@ -336,12 +342,12 @@ export function createBlocklistWriteTools(deps: WriteDeps): ToolDefinition[] {
 
     defineTool({
       name: 'unifi_unblock_ip',
-      description: `Remove an IPv4 address or CIDR from the "${BLOCKLIST}" (one update of the list). Easy, unless it overlaps a protected network's subnet (UNIFI_MCP_PROTECTED_NETWORKS, pi-cluster by default) or is a wide range (a prefix shorter than /16); those need confirm. The console can't hold an empty list, so removing the last address deletes the blocklist (both policies, then the list) and needs confirm: true; the next unifi_block_ip recreates it. An address not listed is a no-op.`,
+      description: `Remove an IPv4 address or CIDR from the "${BLOCKLIST}" (one update of the list). It removes a block, so it needs confirm: true while a policy blocks on the list (also when the address overlaps a protected network's subnet, UNIFI_MCP_PROTECTED_NETWORKS, pi-cluster by default, or is a wide range, a prefix shorter than /16). The console can't hold an empty list, so removing the last address deletes the blocklist (both policies, then the list) and needs confirm: true; the next unifi_block_ip recreates it. An address not listed is a no-op.`,
       inputSchema: { site: siteInput, ip: ipInput, confirm: confirmInput },
       annotations: write({ destructive: true, idempotent: true }),
       handler: async ({ site: wanted, ip: given, confirm }) => {
         const ip = canonicalIp(given);
-        const { site, b } = await resolve(wanted);
+        const { site, state, b } = await resolve(wanted);
         const list = b.list;
         if (!list || !list.items.some((i) => sameMember(i, ip))) {
           return { unchanged: true, ip, note: `${ip} is not in the ${BLOCKLIST}` };
@@ -349,11 +355,13 @@ export function createBlocklistWriteTools(deps: WriteDeps): ToolDefinition[] {
         const remaining = list.items.filter((i) => !sameMember(i, ip));
         const scope = await deps.scope(site);
         const why = confirmReason(ip, 'unblocks', scope);
+        const exposure = listExposure(list.id, list.items, remaining, state);
         if (remaining.length > 0) {
           return guarded(
             {
               level: 'easy',
               reason: why,
+              exposure,
               confirm,
               preview: async () => ({ would: `unblock ${ip}`, blocklist: BLOCKLIST }),
               run: async () => {
@@ -375,6 +383,7 @@ export function createBlocklistWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             reason: why,
+            exposure,
             confirm,
             preview: async () => ({
               would: `unblock ${ip}, the last address: delete the ${BLOCKLIST} (both policies, then the list)`,

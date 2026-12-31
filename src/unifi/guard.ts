@@ -673,10 +673,11 @@ export function touchesProtected(
 /**
  * Runs a change only at the level it deserves (`links` as for
  * touchesProtected). `easy` runs at once unless the
- * target touches a protected network, which raises it to `confirm`. At
+ * target touches a protected network or the change has an `exposure`, either of
+ * which raises it to `confirm`. At
  * `confirm`, a call without the literal `confirm: true` gets the preview
  * (built by `preview`, which must not write) and `run` is never called. A
- * confirmed change that touched a protected network repeats the warning.
+ * confirmed change that was raised this way repeats the warning.
  */
 export async function guarded<T>(
   args: {
@@ -687,6 +688,8 @@ export async function guarded<T>(
      * (facts the caller couldn't place); used only if the target finds nothing.
      */
     reason?: string;
+    /** What the change opens to the network or unblocks, in full sentences; raises to confirm. */
+    exposure?: string;
     confirm?: true;
     preview: () => Promise<object>;
     run: () => Promise<T>;
@@ -699,7 +702,8 @@ export async function guarded<T>(
     (args.target === undefined
       ? undefined
       : touchesProtected(args.target, scope, clients, links)) ?? args.reason;
-  const warning = reason === undefined ? undefined : `${CUT_OFF_WARNING} ${reason}`;
+  const cutOff = reason === undefined ? undefined : `${CUT_OFF_WARNING} ${reason}`;
+  const warning = [cutOff, args.exposure].filter(Boolean).join(' ') || undefined;
   const level: Guard = warning === undefined ? args.level : 'confirm';
 
   if (level === 'easy') return args.run();

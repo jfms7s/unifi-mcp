@@ -20,6 +20,7 @@ import {
   networkIds,
   type FirewallState,
 } from './firewall-common.js';
+import { policyExposure, reorderExposure, zoneMoveExposure } from './firewall-exposure.js';
 import { resolveFirewall } from './firewall-site.js';
 import { diff, protectedNetworkTarget, type Plain } from './objects.js';
 
@@ -29,6 +30,9 @@ const POLICY_READ_ONLY = ['id', 'metadata', 'index'] as const;
 /** How a zone-only side is narrowed, in the README's terms. */
 const ZONE_NOTE =
   "A side that is a zone alone reaches every network in it, and UniFi's Internal zone holds every LAN. So a policy on a zone holding a protected network (UNIFI_MCP_PROTECTED_NETWORKS, pi-cluster by default) is confirm-level unless its filters provably exclude it: a NETWORK filter naming only other networks the console has, or IPv4 addresses, ranges or subnets (directly or through an IPv4 traffic matching list) outside the protected subnets. Addresses that overlap a protected subnet are confirm-level in any zone. Anything the guard cannot place leans to confirm: an unknown zone, list or network id, an IPv6 address, an opposite match, or a MAC, port or other filter, which counts as the whole zone.";
+
+const EXPOSURE_NOTE =
+  'Whatever the protected networks, confirm is needed to create or enable an ALLOW from any zone but Internal and Gateway to any zone but External (so from External, VPN or Hotspot to the gateway or a LAN), or in a zone pair that holds a block of yours, and to disable any BLOCK or REJECT policy.';
 
 const FILTER_HELP =
   'Official traffic filter, e.g. {type: NETWORK, networkFilter: {networkIds, matchOpposite}}, {type: IP_ADDRESS, ipAddressFilter: {type: IP_ADDRESSES, matchOpposite, items: [{type: IP_ADDRESS|SUBNET, value} | {type: IP_ADDRESS_RANGE, start, stop}]}}, {type: IP_ADDRESS, ipAddressFilter: {type: TRAFFIC_MATCHING_LIST, matchOpposite, trafficMatchingListId}}, or PORT, MAC_ADDRESS, REGION, DOMAIN, APPLICATION...; absent means the whole zone';
@@ -189,7 +193,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
   return [
     defineTool({
       name: 'unifi_create_firewall_policy',
-      description: `Create a zone-based firewall policy (official POST /firewall/policies), zones by name. Easy unless it can reach a protected network; then it needs confirm: true and previews first. ${ZONE_NOTE}`,
+      description: `Create a zone-based firewall policy (official POST /firewall/policies), zones by name. Easy unless it can reach a protected network or may open the network; then it needs confirm: true and previews first. ${EXPOSURE_NOTE} ${ZONE_NOTE}`,
       inputSchema: {
         site: siteInput,
         ...partial({ ...policyFields, ...nullable }),
@@ -211,6 +215,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'easy',
             target: policyTarget([body], state),
+            exposure: policyExposure(undefined, body, state),
             confirm,
             preview: async () => ({ would: 'create firewall policy', rule, policy: body }),
             run: async () => {
@@ -253,6 +258,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             target: policyTarget([p, body], state),
+            exposure: policyExposure(current, { ...body, id: p.id }, state),
             confirm,
             preview: async () => ({ would: 'update firewall policy', policy: p.name, changes }),
             run: async () => {
@@ -268,7 +274,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
 
     defineTool({
       name: 'unifi_set_firewall_policy_enabled',
-      description: `Enable or disable a user-defined firewall policy. Easy unless the policy can reach a protected network; then it needs confirm: true and previews first. System-defined policies and the IPS auto-blocks are refused. ${ZONE_NOTE}`,
+      description: `Enable or disable a user-defined firewall policy. Easy unless the policy can reach a protected network, or the change opens the network or removes a block; then it needs confirm: true and previews first. System-defined policies and the IPS auto-blocks are refused. ${EXPOSURE_NOTE} ${ZONE_NOTE}`,
       inputSchema: {
         site: siteInput,
         policy: policyInput,
@@ -287,6 +293,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'easy',
             target: policyTarget([p], state),
+            exposure: policyExposure(p, { ...p, enabled }, state),
             confirm,
             preview: async () => ({ would: `${verb} firewall policy`, policy: p.name, rule }),
             run: async () => {
@@ -317,6 +324,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
           {
             level: 'confirm',
             target: policyTarget([p], state),
+            exposure: policyExposure(p, undefined, state),
             confirm,
             preview: async () => ({ would: 'delete firewall policy', policy: p.name, rule }),
             run: async () => {
@@ -420,6 +428,7 @@ export function createFirewallWriteTools(deps: WriteDeps): ToolDefinition[] {
               [{ source: { zoneId: src.id }, destination: { zoneId: dst.id } }],
               state,
             ),
+            exposure: reorderExposure(current, next, state),
             confirm,
             preview: async () => ({
               would: 'reorder firewall policies',
@@ -468,7 +477,7 @@ function createZoneTools(
   return [
     defineTool({
       name: 'unifi_create_firewall_zone',
-      description: `Create a custom firewall zone (official POST /firewall/zones), e.g. to move IoT out of Internal. Easy, unless it takes a protected network. ${PROTECTED_NOTE}`,
+      description: `Create a custom firewall zone (official POST /firewall/zones), e.g. to move IoT out of Internal. An empty zone is easy; one that takes networks needs confirm: true, since the old zone's blocks stop applying to them. ${PROTECTED_NOTE}`,
       inputSchema: {
         site: siteInput,
         name: z.string().min(1).describe('Zone name'),
@@ -484,6 +493,7 @@ function createZoneTools(
           {
             level: 'easy',
             target: protectedNetworkTarget(ids, await deps.scope(site)),
+            exposure: zoneMoveExposure(ids, state),
             confirm,
             preview: async () => ({ would: 'create firewall zone', zone }),
             run: async () => {
@@ -533,6 +543,7 @@ function createZoneTools(
           {
             level: 'confirm',
             target: protectedNetworkTarget(moved, await deps.scope(site)),
+            exposure: zoneMoveExposure(moved, state),
             confirm,
             preview: async () => ({ would: 'update firewall zone', zone: zone.name, changes }),
             run: async () => {
@@ -558,6 +569,7 @@ function createZoneTools(
           {
             level: 'confirm',
             target: protectedNetworkTarget(zone.networkIds, await deps.scope(site)),
+            exposure: zoneMoveExposure(zone.networkIds, state),
             confirm,
             preview: async () => ({
               would: 'delete firewall zone',

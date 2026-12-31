@@ -55,12 +55,12 @@ The guard column says what a change needs before it runs:
 | `unifi_create_vouchers` | none | Generate hotspot vouchers. |
 | `unifi_delete_voucher` | none | Delete one voucher. |
 | `unifi_delete_vouchers` | always confirm | Delete every voucher a filter matches. |
-| `unifi_create_firewall_policy` | confirm if protected | Create a zone policy; zones by name. |
+| `unifi_create_firewall_policy` | confirm if protected or opening | Create a zone policy; zones by name. |
 | `unifi_update_firewall_policy` | always confirm | Change a user-defined zone policy; the preview shows before and after. |
-| `unifi_set_firewall_policy_enabled` | confirm if protected | Turn a user-defined zone policy on or off. |
+| `unifi_set_firewall_policy_enabled` | confirm if protected, opening or unblocking | Turn a user-defined zone policy on or off. |
 | `unifi_delete_firewall_policy` | always confirm | Delete a user-defined zone policy. |
 | `unifi_reorder_firewall_policies` | always confirm | Set the order of a zone pair's user-defined policies. |
-| `unifi_create_firewall_zone` | confirm if protected | Create a custom zone, for example to give IoT a zone of its own. |
+| `unifi_create_firewall_zone` | confirm if it takes a network | Create a custom zone, for example to give IoT a zone of its own. |
 | `unifi_update_firewall_zone` | always confirm | Rename a custom zone or set its networks. |
 | `unifi_delete_firewall_zone` | always confirm | Delete a custom zone. |
 | `unifi_create_acl_rule` | confirm if protected | Create a switch ACL rule. |
@@ -73,7 +73,7 @@ The guard column says what a change needs before it runs:
 | `unifi_update_traffic_list` | always confirm | Rename a traffic matching list or replace its items; the preview names the policies that use it. |
 | `unifi_delete_traffic_list` | always confirm | Delete a traffic matching list. |
 | `unifi_block_ip` | confirm if protected | Block an IPv4 address or CIDR both ways through the `unifi-mcp blocklist`; the first call creates the list and its two policies and needs `confirm=true` once. A range wider than /16 (prefix shorter than 16) needs `confirm=true` too. |
-| `unifi_unblock_ip` | confirm if protected | Take an address off the blocklist; removing the last one deletes the blocklist and needs `confirm=true`, as does a range wider than /16. |
+| `unifi_unblock_ip` | confirm if unblocking or protected | Take an address off the blocklist; while a policy blocks on the list this needs `confirm=true`. |
 
 With a Site Manager key there are 58 tools (56 without). In read-only mode only the 19 read tools (17 without the key) are registered.
 
@@ -92,6 +92,15 @@ On a console with more than one site, every change names its site (`site`), and 
 The machine running unifi-mcp is protected only if it sits on a protected network. A stdio run on a desktop on another network can block or disconnect that desktop without a confirm. Run read-only there, or add the desktop's network to `UNIFI_MCP_PROTECTED_NETWORKS`.
 
 A firewall policy's side that is a zone alone reaches every network in that zone. The default Internal zone holds every LAN, pi-cluster included, so a policy touching the Internal zone is confirm-level unless its filters provably exclude pi-cluster: a NETWORK filter naming only other networks, or IPv4 addresses, ranges or subnets (directly or through an IPv4 traffic matching list) outside pi-cluster's subnet. Addresses that overlap a protected subnet are confirm-level in any zone. Anything the guard cannot place leans to confirm: an unknown zone, list or network id, an IPv6 address, an opposite match, or a MAC, port or other filter, which counts as the whole zone.
+
+Whatever the protected networks, a change that opens the network or removes a block also needs `confirm=true`, and the preview says what becomes reachable and from where:
+
+- creating or enabling an ALLOW policy from any zone but Internal and Gateway to any zone but External (so from External, VPN or Hotspot to the gateway or a LAN; DMZ and custom zones count too), or in a zone pair that holds an enabled BLOCK or REJECT of yours;
+- disabling a BLOCK or REJECT policy;
+- changing a traffic matching list so that a block matches less or an ALLOW matches more, which includes `unifi_unblock_ip`;
+- creating a zone that takes networks, since the blocks of their old zone stop applying to them.
+
+`unifi_update_*`, `unifi_delete_*` and `unifi_reorder_firewall_policies` always need `confirm=true`; their preview names the exposure the same way. `unifi_unblock_client` is not guarded.
 
 Write tools act only on an exact client or device: an id, MAC, IP or full name. A partial name comes back as candidates to ask again with, and nothing changes.
 
@@ -207,7 +216,7 @@ mkdir -p ~/.cache/mutation-tmp
 TMPDIR=~/.cache/mutation-tmp npm run test:mutation
 ```
 
-- **Scope:** the core modules: `src/config.ts`, `src/http/`, `src/mcp/auth.ts`, and in `src/unifi/` the write guard (`guard.ts`, `endpoint-guard.ts`, `policy-scope.ts`), `posture.ts`, `firewall-view.ts`, `write-tools/common.ts` and `write-tools/firewall-common.ts`. All of `src/` (7,381 mutants) runs well past the 45-minute local budget, even with static mutants ignored (6,079 of 6,968 done after 35 minutes), so tool wiring, the API wrappers, the zod schemas and the server/transport glue are left out. The list is in `stryker.config.mjs` and repeated in the workflow's `paths:` and diff step; change all three together.
+- **Scope:** the core modules: `src/config.ts`, `src/http/`, `src/mcp/auth.ts`, and in `src/unifi/` the write guard (`guard.ts`, `endpoint-guard.ts`, `policy-scope.ts`), `posture.ts`, `firewall-view.ts`, `write-tools/common.ts`, `write-tools/firewall-common.ts` and `write-tools/firewall-exposure.ts`. All of `src/` (7,381 mutants) runs well past the 45-minute local budget, even with static mutants ignored (6,079 of 6,968 done after 35 minutes), so tool wiring, the API wrappers, the zod schemas and the server/transport glue are left out. The list is in `stryker.config.mjs` and repeated in the workflow's `paths:` and diff step; change all three together.
 - **Baseline:** 75.5% on 2026-12-05 (2,707 mutants: 1,989 killed, 0 timed out, 500 survived, 145 not covered; 65 static mutants ignored and 8 runtime errors excluded; about 16 minutes locally with concurrency 2).
 - **Static mutants** (module-level values) are skipped with `ignoreStatic: true`: each one reruns the whole suite. The score is a lower bound because of `ignoreStatic`; the tracked survivors are confirmed without it.
 - **Threshold:** `thresholds.break` is 70 (baseline floor minus 5): the run fails below it. Raise it as the score improves; don't lower it to get a red run through.

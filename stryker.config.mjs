@@ -13,6 +13,7 @@ export default {
     'src/unifi/firewall-view.ts',
     'src/unifi/write-tools/common.ts',
     'src/unifi/write-tools/firewall-common.ts',
+    'src/unifi/write-tools/firewall-exposure.ts',
     '!**/*.test.ts',
     '!**/*.spec.ts',
     '!**/__tests__/**',
